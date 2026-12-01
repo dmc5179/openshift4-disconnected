@@ -19,6 +19,13 @@ Parameters:
     Type: AWS::EC2::Image::Id
     Default: "ami-01c8b6b6082a42b91"
 
+  BootstrapInstanceType:
+    Description: >-
+      Instance type for the bootstrap EC2 instance. The bootstrap machine needs at least 4 vCPU and 16 GB RAM
+      (Installing on AWS, minimum resource requirements). Check that the type is offered in the region.
+    Type: String
+    Default: "m5.xlarge"
+
   AllowedBootstrapSshCidr:
     AllowedPattern: >-
       ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
@@ -87,6 +94,7 @@ Metadata:
         default: "Host Information"
       Parameters:
       - RhcosAmi
+      - BootstrapInstanceType
       - IgnitionLocation
       - MasterSecurityGroupId
     - Label:
@@ -114,6 +122,8 @@ Metadata:
         default: "Public Subnet"
       RhcosAmi:
         default: "Red Hat Enterprise Linux CoreOS AMI ID"
+      BootstrapInstanceType:
+        default: "Bootstrap Instance Type"
       IgnitionLocation:
         default: "Bootstrap Ignition Source"
       MasterSecurityGroupId:
@@ -191,7 +201,7 @@ Resources:
     Properties:
       ImageId: !Ref RhcosAmi
       IamInstanceProfile: 'Combine-Policy-TSInstanceProfileWLDEVELOPER-1BU3AI9ABLXLB'
-      InstanceType: "i3.large"
+      InstanceType: !Ref BootstrapInstanceType
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
         DeviceIndex: "0"
