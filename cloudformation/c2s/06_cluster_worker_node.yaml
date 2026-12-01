@@ -22,7 +22,7 @@ Parameters:
     Type: AWS::EC2::Subnet::Id
 
   WorkerSecurityGroupId:
-    Description: The master security group ID.
+    Description: The worker security group ID.
     Type: AWS::EC2::SecurityGroup::Id
 
   IgnitionLocation:
