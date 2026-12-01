@@ -112,7 +112,7 @@ Parameters:
     - "t3a.large"
     - "t3a.xlarge"
     - "t3a.2xlarge"
-    Default: m5.large
+    Default: m5.2xlarge
     Type: String
 
   RootVolumeType:
