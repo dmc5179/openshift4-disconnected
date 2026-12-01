@@ -64,6 +64,36 @@ Parameters:
     Default: "nat"
     Type: String
 
+  CreateEc2Endpoint:
+    AllowedValues:
+    - "yes"
+    - "no"
+    Description: >-
+      Create an interface VPC endpoint for EC2. Required by the install docs when there is no proxy. Choose "no"
+      if the VPC already has one.
+    Default: "yes"
+    Type: String
+
+  CreateElbEndpoint:
+    AllowedValues:
+    - "yes"
+    - "no"
+    Description: >-
+      Create an interface VPC endpoint for Elastic Load Balancing. Required by the install docs when there is no
+      proxy. Choose "no" if the VPC already has one.
+    Default: "yes"
+    Type: String
+
+  CreateStsEndpoint:
+    AllowedValues:
+    - "yes"
+    - "no"
+    Description: >-
+      Create an interface VPC endpoint for STS. Needed when the cluster uses short-term credentials (AWS STS,
+      ccoctl) and there is no proxy.
+    Default: "no"
+    Type: String
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -74,6 +104,12 @@ Metadata:
       - SubnetBits
       - Publish
       - EgressMode
+    - Label:
+        default: "VPC Endpoints"
+      Parameters:
+      - CreateEc2Endpoint
+      - CreateElbEndpoint
+      - CreateStsEndpoint
     - Label:
         default: "Availability Zones"
       Parameters:
@@ -89,6 +125,12 @@ Metadata:
         default: "Internal or External"
       EgressMode:
         default: "Internet Egress (NAT or none)"
+      CreateEc2Endpoint:
+        default: "EC2 Endpoint"
+      CreateElbEndpoint:
+        default: "Elastic Load Balancing Endpoint"
+      CreateStsEndpoint:
+        default: "STS Endpoint"
 
 Conditions:
   DoExternal: !Equals ['external', !Ref Publish]
@@ -97,6 +139,10 @@ Conditions:
   DoNat: !Equals ['nat', !Ref EgressMode]
   DoNatAz2: !And [Condition: DoNat, Condition: DoAz2]
   DoNatAz3: !And [Condition: DoNat, Condition: DoAz3]
+  DoEc2Endpoint: !Equals ['yes', !Ref CreateEc2Endpoint]
+  DoElbEndpoint: !Equals ['yes', !Ref CreateElbEndpoint]
+  DoStsEndpoint: !Equals ['yes', !Ref CreateStsEndpoint]
+  DoInterfaceEndpoints: !Or [Condition: DoEc2Endpoint, Condition: DoElbEndpoint, Condition: DoStsEndpoint]
 
 Resources:
   VPC:
@@ -428,6 +474,71 @@ Resources:
       - !If [DoAz3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
       ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "s3"]]
       VpcId: !Ref VPC
+
+  # Interface endpoints for the AWS APIs the cluster calls (Installing on AWS 4.22, user-provisioned
+  # infrastructure, "Option 1: Create VPC endpoints": ec2, elasticloadbalancing, s3; STS only for
+  # short-term credentials). One ENI per private subnet, private DNS so the default endpoint names resolve
+  # to them.
+  VpcEndpointSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Condition: DoInterfaceEndpoints
+    Properties:
+      GroupName: !Join ["-", [!Ref InfrastructureName, "vpce", "sg"]]
+      GroupDescription: HTTPS from the VPC to the interface VPC endpoints
+      VpcId: !Ref VPC
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 443
+        ToPort: 443
+        CidrIp: !Ref VpcCidr
+      Tags:
+      - Key: "Name"
+        Value: !Join ["-", [!Ref InfrastructureName, "vpce", "sg"]]
+
+  Ec2Endpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: DoEc2Endpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "ec2"]]
+      PrivateDnsEnabled: true
+      VpcId: !Ref VPC
+      SecurityGroupIds:
+      - !Ref VpcEndpointSecurityGroup
+      SubnetIds:
+      - !Ref PrivateSubnet1
+      - !If [DoAz2, !Ref PrivateSubnet2, !Ref "AWS::NoValue"]
+      - !If [DoAz3, !Ref PrivateSubnet3, !Ref "AWS::NoValue"]
+
+  ElbEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: DoElbEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "elasticloadbalancing"]]
+      PrivateDnsEnabled: true
+      VpcId: !Ref VPC
+      SecurityGroupIds:
+      - !Ref VpcEndpointSecurityGroup
+      SubnetIds:
+      - !Ref PrivateSubnet1
+      - !If [DoAz2, !Ref PrivateSubnet2, !Ref "AWS::NoValue"]
+      - !If [DoAz3, !Ref PrivateSubnet3, !Ref "AWS::NoValue"]
+
+  StsEndpoint:
+    Type: AWS::EC2::VPCEndpoint
+    Condition: DoStsEndpoint
+    Properties:
+      VpcEndpointType: Interface
+      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "sts"]]
+      PrivateDnsEnabled: true
+      VpcId: !Ref VPC
+      SecurityGroupIds:
+      - !Ref VpcEndpointSecurityGroup
+      SubnetIds:
+      - !Ref PrivateSubnet1
+      - !If [DoAz2, !Ref PrivateSubnet2, !Ref "AWS::NoValue"]
+      - !If [DoAz3, !Ref PrivateSubnet3, !Ref "AWS::NoValue"]
 
 Outputs:
   VpcId:
