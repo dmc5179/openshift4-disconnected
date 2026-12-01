@@ -51,6 +51,19 @@ Parameters:
     Default: "internal"
     Type: String
 
+  EgressMode:
+    AllowedValues:
+    - "nat"
+    - "none"
+    Description: >-
+      "nat" creates public subnets, an internet gateway, and a NAT gateway with an EIP in each availability zone,
+      and routes the private subnets through them. "none" creates none of these: the private subnets get no
+      default route and reach AWS only through the VPC endpoints, which suits secret and ISO regions with no
+      internet path. The install docs note that NAT gateways are not required for some restricted network or
+      proxy scenarios.
+    Default: "nat"
+    Type: String
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -60,6 +73,7 @@ Metadata:
       - VpcCidr
       - SubnetBits
       - Publish
+      - EgressMode
     - Label:
         default: "Availability Zones"
       Parameters:
@@ -73,11 +87,16 @@ Metadata:
         default: "Bits Per Subnet"
       Publish:
         default: "Internal or External"
+      EgressMode:
+        default: "Internet Egress (NAT or none)"
 
 Conditions:
   DoExternal: !Equals ['external', !Ref Publish]
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
+  DoNat: !Equals ['nat', !Ref EgressMode]
+  DoNatAz2: !And [Condition: DoNat, Condition: DoAz2]
+  DoNatAz3: !And [Condition: DoNat, Condition: DoAz3]
 
 Resources:
   VPC:
@@ -93,6 +112,7 @@ Resources:
 #        Value: owned
 
   PublicSubnet1:
+    Condition: DoNat
     Type: "AWS::EC2::Subnet"
     Properties:
       VpcId: !Ref VPC
@@ -106,7 +126,7 @@ Resources:
 
   PublicSubnet2:
     Type: "AWS::EC2::Subnet"
-    Condition: DoAz2
+    Condition: DoNatAz2
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
@@ -119,7 +139,7 @@ Resources:
 
   PublicSubnet3:
     Type: "AWS::EC2::Subnet"
-    Condition: DoAz3
+    Condition: DoNatAz3
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
@@ -131,6 +151,7 @@ Resources:
 #        Value: owned
 
   InternetGateway:
+    Condition: DoNat
     Type: "AWS::EC2::InternetGateway"
     Properties:
       Tags:
@@ -140,12 +161,14 @@ Resources:
 #        Value: owned
 
   GatewayToInternet:
+    Condition: DoNat
     Type: "AWS::EC2::VPCGatewayAttachment"
     Properties:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref InternetGateway
 
   PublicRouteTable:
+    Condition: DoNat
     Type: "AWS::EC2::RouteTable"
     Properties:
       VpcId: !Ref VPC
@@ -156,6 +179,7 @@ Resources:
 #        Value: owned
 
   PublicRoute:
+    Condition: DoNat
     Type: "AWS::EC2::Route"
     DependsOn: GatewayToInternet
     Properties:
@@ -164,6 +188,7 @@ Resources:
       GatewayId: !Ref InternetGateway
 
   PublicSubnetRouteTableAssociation1:
+    Condition: DoNat
     Type: "AWS::EC2::SubnetRouteTableAssociation"
     Properties:
       SubnetId: !Ref PublicSubnet1
@@ -171,13 +196,13 @@ Resources:
 
   PublicSubnetRouteTableAssociation2:
     Type: "AWS::EC2::SubnetRouteTableAssociation"
-    Condition: DoAz2
+    Condition: DoNatAz2
     Properties:
       SubnetId: !Ref PublicSubnet2
       RouteTableId: !Ref PublicRouteTable
 
   PublicSubnetRouteTableAssociation3:
-    Condition: DoAz3
+    Condition: DoNatAz3
     Type: "AWS::EC2::SubnetRouteTableAssociation"
     Properties:
       SubnetId: !Ref PublicSubnet3
@@ -203,7 +228,7 @@ Resources:
       VpcId: !Ref VPC
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "private", !GetAtt PublicSubnet1.AvailabilityZone]]
+        Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
@@ -214,6 +239,7 @@ Resources:
       RouteTableId: !Ref PrivateRouteTable1
 
   NAT1:
+    Condition: DoNat
     DependsOn:
     - GatewayToInternet
     Type: "AWS::EC2::NatGateway"
@@ -227,6 +253,7 @@ Resources:
 #        Value: owned
 
   EIP1:
+    Condition: DoNat
     Type: "AWS::EC2::EIP"
     Properties:
       Domain: vpc
@@ -237,6 +264,7 @@ Resources:
 #        Value: owned
 
   Route1:
+    Condition: DoNat
     Type: "AWS::EC2::Route"
     Properties:
       RouteTableId:
@@ -267,7 +295,7 @@ Resources:
       VpcId: !Ref VPC
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "private", !GetAtt PublicSubnet2.AvailabilityZone]]
+        Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [1, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
@@ -282,7 +310,7 @@ Resources:
     DependsOn:
     - GatewayToInternet
     Type: "AWS::EC2::NatGateway"
-    Condition: DoAz2
+    Condition: DoNatAz2
     Properties:
       AllocationId: !GetAtt EIP2.AllocationId
       SubnetId: !Ref PublicSubnet2
@@ -294,7 +322,7 @@ Resources:
 
   EIP2:
     Type: "AWS::EC2::EIP"
-    Condition: DoAz2
+    Condition: DoNatAz2
     Properties:
       Domain: vpc
       Tags:
@@ -305,7 +333,7 @@ Resources:
 
   Route2:
     Type: "AWS::EC2::Route"
-    Condition: DoAz2
+    Condition: DoNatAz2
     Properties:
       RouteTableId:
         Ref: PrivateRouteTable2
@@ -335,7 +363,7 @@ Resources:
       VpcId: !Ref VPC
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "private", !GetAtt PublicSubnet3.AvailabilityZone]]
+        Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [2, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
@@ -350,7 +378,7 @@ Resources:
     DependsOn:
     - GatewayToInternet
     Type: "AWS::EC2::NatGateway"
-    Condition: DoAz3
+    Condition: DoNatAz3
     Properties:
       AllocationId: !GetAtt EIP3.AllocationId
       SubnetId: !Ref PublicSubnet3
@@ -362,7 +390,7 @@ Resources:
 
   EIP3:
     Type: "AWS::EC2::EIP"
-    Condition: DoAz3
+    Condition: DoNatAz3
     Properties:
       Domain: vpc
       Tags:
@@ -373,7 +401,7 @@ Resources:
 
   Route3:
     Type: "AWS::EC2::Route"
-    Condition: DoAz3
+    Condition: DoNatAz3
     Properties:
       RouteTableId:
         Ref: PrivateRouteTable3
@@ -394,7 +422,7 @@ Resources:
           Resource:
           - '*'
       RouteTableIds:
-      - !Ref PublicRouteTable
+      - !If [DoNat, !Ref PublicRouteTable, !Ref "AWS::NoValue"]
       - !Ref PrivateRouteTable1
       - !If [DoAz2, !Ref PrivateRouteTable2, !Ref "AWS::NoValue"]
       - !If [DoAz3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
@@ -407,14 +435,15 @@ Outputs:
     Value: !Ref VPC
 
   PublicSubnetIds:
-    Description: Subnet IDs of the public subnets.
+    Condition: DoNat
+    Description: Subnet IDs of the public subnets (only when EgressMode is nat).
     Value:
       !Join [
         ",",
         [
           !Ref PublicSubnet1,
-          !If [DoAz2, !Ref PublicSubnet2, !Ref "AWS::NoValue"],
-          !If [DoAz3, !Ref PublicSubnet3, !Ref "AWS::NoValue"]
+          !If [DoNatAz2, !Ref PublicSubnet2, !Ref "AWS::NoValue"],
+          !If [DoNatAz3, !Ref PublicSubnet3, !Ref "AWS::NoValue"]
         ]
       ]
 
