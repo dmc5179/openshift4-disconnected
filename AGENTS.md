@@ -79,6 +79,35 @@ Add items as `- [ ] <area>: <task>` with enough context to pick up cold.
 Mark done items `[x]` and delete them once they're more than a release old.
 Code-level TODOs are tracked inline in the code; `grep -rn TODO --exclude-dir=.git .` finds them.
 
+### UPI CloudFormation (`cloudformation/c2s/`)
+
+Reviewed 2026-12-01 against upstream `upi/aws/cloudformation` (release-4.22 and main) and the 4.22
+*Installing on AWS* UPI chapter. Workflow constraint: the infra ID is pinned in the templates and
+rewritten into the manifests, so 01–03 can run days before DNS is ready. Ignition must be used
+within 12 hours (docs), so 01–03 must never take ignition outputs.
+
+- [x] 2026-12-01: defect fixes and new parameters (branch `c2s-cf-updates`): bogus defaults in 05/06,
+      undeclared metadata parameters in 05, embedded CA default in 04, unused target group ARN
+      parameters in 04, `BootstrapInstanceType` (default m5.xlarge; docs minimum is 4 vCPU/16 GB),
+      `PublicSubnet` renamed to `BootstrapSubnet`, SSH CIDR default 10.0.0.0/16, `RootVolumeType`
+      (default gp3), `EgressMode` (nat/none) in 01, interface endpoints for ec2/elasticloadbalancing
+      and optional sts in 01.
+- [ ] Pick the canonical instance profiles: 04/05 hard-code `Combine-*` profiles, `iam_roles.yaml`
+      creates `openshift4-*-profile`, and 05's `MasterInstanceProfileName` parameter is unused.
+- [ ] Keep `InfrastructureName` in one place (only 02–04 have a default, `abc123`) and tie it to the
+      Ansible `infrastructure_id`; restrict the pattern to lower case; add the API NLB DNS name and
+      hosted zone ID as 02 outputs for the DNS request.
+- [ ] `generate_ignition` role: the infra-ID sed glob misses `manifests/*.yml`
+      (`cluster-infrastructure-02-config.yml` carries the infra name, and the installer prefers the
+      on-disk file), and the role doesn't delete the control plane machine, control plane machine
+      set and worker machine set manifests that the UPI docs say to remove.
+- [ ] Restore `kubernetes.io/role/internal-elb` on the private subnets so the router's internal NLB
+      picks them; drop the `kubernetes.io/cluster/openshift4` tag from the IAM roles.
+- [ ] Partition-neutral strings for other ISO regions: EC2 trust principal `ec2.${AWS::URLSuffix}`,
+      VPC endpoint service-name prefix as a parameter, `arn:${AWS::Partition}` for any new ARN.
+- [ ] Optional: IMDSv2, narrow the bootstrap role's `s3:GetObject`, delete the commented Lambda/Route 53
+      code, add `elasticloadbalancing:SetSecurityGroups` (needed from 4.23).
+
 ### Compliance (`day2/operators/compliance/`)
 - [ ] Test `stig-scan.sh --mode enforce --keep-sshd` on a disposable cluster.
       Only report mode and dry runs are tested so far (OCP 4.22.18, operator v1.10.0).
