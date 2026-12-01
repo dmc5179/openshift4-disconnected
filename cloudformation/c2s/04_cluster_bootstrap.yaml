@@ -34,8 +34,8 @@ Parameters:
     Default: 0.0.0.0/0
     Type: String
 
-  PublicSubnet:
-    Description: The public subnet to launch the bootstrap node into.
+  BootstrapSubnet:
+    Description: The subnet to launch the bootstrap node into (normally a private subnet; the bootstrap gets no public IP).
     Type: AWS::EC2::Subnet::Id
 
   MasterSecurityGroupId:
@@ -102,7 +102,7 @@ Metadata:
       Parameters:
       - VpcId
       - AllowedBootstrapSshCidr
-      - PublicSubnet
+      - BootstrapSubnet
 #    - Label:
 #        default: "Load Balancer Automation"
 #      Parameters:
@@ -118,8 +118,8 @@ Metadata:
         default: "VPC ID"
       AllowedBootstrapSshCidr:
         default: "Allowed SSH Source"
-      PublicSubnet:
-        default: "Public Subnet"
+      BootstrapSubnet:
+        default: "Bootstrap Subnet"
       RhcosAmi:
         default: "Red Hat Enterprise Linux CoreOS AMI ID"
       BootstrapInstanceType:
@@ -208,7 +208,7 @@ Resources:
         GroupSet:
         - !Ref "BootstrapSecurityGroup"
         - !Ref "MasterSecurityGroupId"
-        SubnetId: !Ref "PublicSubnet"
+        SubnetId: !Ref "BootstrapSubnet"
       UserData:
         Fn::Base64: !Sub [
           '{"ignition":{"config":{"merge":[{"source":"${SOURCE}"}]},"security":{"tls":{"certificateAuthorities":[{"source":"${CA_BUNDLE}"}]}},"version":"3.1.0"}}',
