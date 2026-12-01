@@ -129,6 +129,16 @@ Parameters:
     Description: ARN for internal service load balancer target group.
     Type: String
 
+  RootVolumeType:
+    AllowedValues:
+    - "gp3"
+    - "gp2"
+    Description: >-
+      EBS volume type for the root disk. gp3 is what installer-provisioned clusters use; choose gp2 if the region
+      doesn't offer gp3.
+    Type: String
+    Default: "gp3"
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -140,6 +150,7 @@ Metadata:
         default: "Host Information"
       Parameters:
       - MasterInstanceType
+      - RootVolumeType
       - RhcosAmi
       - IgnitionLocation
       - CertificateAuthorities
@@ -170,6 +181,8 @@ Metadata:
         default: "Master-2 Subnet"
       MasterInstanceType:
         default: "Master Instance Type"
+      RootVolumeType:
+        default: "Root Volume Type"
       MasterInstanceProfileName:
         default: "Master Instance Profile Name"
       RhcosAmi:
@@ -197,7 +210,7 @@ Resources:
       - DeviceName: /dev/xvda
         Ebs:
           VolumeSize: "120"
-          VolumeType: "gp2"
+          VolumeType: !Ref RootVolumeType
       IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
@@ -252,7 +265,7 @@ Resources:
       - DeviceName: /dev/xvda
         Ebs:
           VolumeSize: "120"
-          VolumeType: "gp2"
+          VolumeType: !Ref RootVolumeType
       IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
@@ -307,7 +320,7 @@ Resources:
       - DeviceName: /dev/xvda
         Ebs:
           VolumeSize: "120"
-          VolumeType: "gp2"
+          VolumeType: !Ref RootVolumeType
       IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
