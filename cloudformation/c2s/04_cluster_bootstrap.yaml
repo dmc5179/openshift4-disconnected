@@ -68,15 +68,13 @@ Parameters:
 #    Description: ARN for external API load balancer target group.
 #    Type: String
 
-  InternalApiTargetGroupArn:
-    Description: ARN for internal API load balancer target group.
-    Type: String
-    Default: "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/<infra-id>-aint/<target-group-id>"
+#  InternalApiTargetGroupArn:
+#    Description: ARN for internal API load balancer target group.
+#    Type: String
 
-  InternalServiceTargetGroupArn:
-    Description: ARN for internal service load balancer target group.
-    Type: String
-    Default: "arn:aws:elasticloadbalancing:us-east-1:123456789012:targetgroup/<infra-id>-sint/<target-group-id>"
+#  InternalServiceTargetGroupArn:
+#    Description: ARN for internal service load balancer target group.
+#    Type: String
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -97,14 +95,14 @@ Metadata:
       - VpcId
       - AllowedBootstrapSshCidr
       - PublicSubnet
-    - Label:
-        default: "Load Balancer Automation"
-      Parameters:
+#    - Label:
+#        default: "Load Balancer Automation"
+#      Parameters:
 #      - AutoRegisterELB
 #      - RegisterNlbIpTargetsLambdaArn
 #      - ExternalApiTargetGroupArn
-      - InternalApiTargetGroupArn
-      - InternalServiceTargetGroupArn
+#      - InternalApiTargetGroupArn
+#      - InternalServiceTargetGroupArn
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
