@@ -30,8 +30,8 @@ Parameters:
     AllowedPattern: >-
       ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|1[0-9]|2[0-9]|3[0-2]))$
     ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32.
-    Description: CIDR block to allow SSH access to the bootstrap node.
-    Default: 0.0.0.0/0
+    Description: CIDR block to allow SSH access to the bootstrap node. Defaults to the 01_vpc default VPC CIDR; set it to your VPC or admin network.
+    Default: 10.0.0.0/16
     Type: String
 
   BootstrapSubnet:
