@@ -60,6 +60,7 @@ Resources:
             - "elasticloadbalancing:RegisterTargets"
             - "elasticloadbalancing:SetLoadBalancerPoliciesForBackendServer"
             - "elasticloadbalancing:SetLoadBalancerPoliciesOfListener"
+            - "elasticloadbalancing:SetSecurityGroups"
             - "kms:DescribeKey"
             Resource: "*"
       Tags:
@@ -154,4 +155,3 @@ Resources:
       InstanceProfileName: !Join ["-", [openshift4, "bootstrap", "profile"]]
       Roles:
       - Ref: "BootstrapIamRole"
-
