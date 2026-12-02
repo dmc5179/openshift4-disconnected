@@ -53,8 +53,9 @@ Parameters:
     Type: String
 
   MasterInstanceProfileName:
-    Description: IAM profile to associate with master nodes.
+    Description: IAM instance profile for the control plane nodes. The default is the profile iam_roles.yaml creates.
     Type: String
+    Default: "openshift4-master-profile"
 
   MasterInstanceType:
     AllowedValues:
@@ -233,7 +234,7 @@ Resources:
         Ebs:
           VolumeSize: "120"
           VolumeType: !Ref RootVolumeType
-      IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
+      IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
@@ -291,7 +292,7 @@ Resources:
         Ebs:
           VolumeSize: "120"
           VolumeType: !Ref RootVolumeType
-      IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
+      IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
@@ -349,7 +350,7 @@ Resources:
         Ebs:
           VolumeSize: "120"
           VolumeType: !Ref RootVolumeType
-      IamInstanceProfile: "Combine-TS-WLDEVELOPER-EC2"
+      IamInstanceProfile: !Ref MasterInstanceProfileName
       InstanceType: !Ref MasterInstanceType
       NetworkInterfaces:
       - AssociatePublicIpAddress: "false"
