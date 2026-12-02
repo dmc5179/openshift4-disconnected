@@ -86,6 +86,14 @@ Reviewed 2026-12-01 against upstream `upi/aws/cloudformation` (release-4.22 and 
 rewritten into the manifests, so 01–03 can run days before DNS is ready. Ignition must be used
 within 12 hours (docs), so 01–03 must never take ignition outputs.
 
+Conventions for these templates (they target C2S, SC2S and other AWS ISO partitions):
+- Never write a partition into a string. ARNs use `!Sub "arn:${AWS::Partition}:..."`, service
+  principals use `!Sub "<service>.${AWS::URLSuffix}"`, and VPC endpoint service names use the
+  `VpcEndpointServicePrefix` parameter. `arn:aws:` and `amazonaws.com` are wrong outside the
+  commercial partition.
+- Infra ID, instance profiles and other per-environment values are parameters; defaults must be
+  generic (no account IDs, bucket names or profile names from a real environment).
+
 - [x] 2026-12-01: defect fixes and new parameters (branch `c2s-cf-updates`): bogus defaults in 05/06,
       undeclared metadata parameters in 05, embedded CA default in 04, unused target group ARN
       parameters in 04, `BootstrapInstanceType` (default m5.xlarge; docs minimum is 4 vCPU/16 GB),
