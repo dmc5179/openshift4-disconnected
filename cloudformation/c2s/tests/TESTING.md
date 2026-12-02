@@ -3,7 +3,7 @@
 Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
 unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
 
-Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run.
+Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run. The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 rule for rule.
 
 ## Levels
 
@@ -43,7 +43,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T15 | External API reachable through `<id>-ext` from `ExternalApiAllowedCidr`, refused from elsewhere; health checks pass with SG-less NLB (P1, P3) | 02, 03 | L2 | ✓ | | Only "which network is the partition's internet" |
 | T16 | External ingress: router NLB is internet-facing in the `elb`-tagged public subnets. **Link:** IngressController `scope` from `ocp_cluster_publish` ↔ 01 tags | 01, `generate_ignition` | L2 | ✓ | | no |
 | T17 | Internal ingress: router NLB internal, in `internal-elb` subnets | 01, `generate_ignition` | L2 | ✓ | | no |
-| T18 | `install_aws.yaml` path: external API NLB internet-facing in `public_subnet_ids` (P4) | `provision_aws` | L2 | blocked: `create_nodes.yml` uses `amazon.aws.ec2`, removed from current amazon.aws (see remaining changes) | | no |
+| T18 | `install_aws.yaml` path: node groups have the same rules as 03 (master 25, +1 External; worker 22; bootstrap 2), external API NLB internet-facing in `public_subnet_ids`, `worker_count` workers, bootstrap and masters registered in `aint`/`sint` (+`aext`), no Classic ELB (P4, P6, P7, P8) | `provision_aws` | L2 | ✓ | | no |
 | T19 | Ignition trusts the endpoint's CA from `CertificateAuthorities`. Commercial stand-in: serve `bootstrap.ign` over HTTPS from a host in the VPC with a private CA, pass that CA, use an `https://` `IgnitionLocation` | 04 | L2 | ✓ (mechanism) | | **yes**: which CA ISO S3 presents and whether the AMI already trusts it (B5, B10) |
 | T20 | Disconnected behaviour: `EgressMode=none` + mirror registry + endpoints, nothing reaches the commercial internet | 01, `generate_ignition` (mirror, `additionalTrustBundle`) | L2 | ✓ | ✓ | ISO endpoint names in install-config (`serviceEndpoints`) |
 | T21 | Preflight logic: AZ cap/lowering, endpoint and instance type failures, one parameter file per stack and per worker, the same `InfrastructureName` everywhere (B6, B7, B8, C1, A23) | `cloudformation_preflight.yaml` | L0 `preflight-offline.sh` | — | — | no (done locally, passes) |

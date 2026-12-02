@@ -1,283 +1,108 @@
 ---
+# Bootstrap, control plane and worker instances for the install_aws.yaml path, then registration with
+# the API and machine config target groups that load_balancer.yml created.
+#
+# Security groups as on the CloudFormation path (04-06): bootstrap gets -bootstrap and -master, control
+# plane nodes -master, workers -worker (security_groups.yml). There is no ingress load balancer here:
+# the router's IngressController creates its own (internal, or internet-facing in the public subnets
+# when ocp_cluster_publish is External).
+#
+# Variables: ec2_instance_type, ec2_volume_size_root (per role), master_count, worker_count,
+# ec2_key_name, subnet_id, vpc_id, rhcos_ami[rhcos_ver], ocp_cluster_publish.
 
-- name: Create bootstrap instance
-  amazon.aws.ec2:
-    instance_type: "{{ openshift_aws.bootstrap.instance_type }}"
-    image: "{{ rhcos_ami[ rhcos_ver ] }}"
+- name: Node settings per role
+  ansible.builtin.set_fact:
+    aws_nodes:
+      - role: bootstrap
+        count: 1
+        groups: ["{{ ocp_cluster_name }}-bootstrap", "{{ ocp_cluster_name }}-master"]
+      - role: master
+        count: "{{ master_count | int }}"
+        groups: ["{{ ocp_cluster_name }}-master"]
+      - role: worker
+        count: "{{ worker_count | int }}"
+        groups: ["{{ ocp_cluster_name }}-worker"]
+
+# exact_count keeps the play idempotent: instances are matched on the cluster and role tags.
+- name: Create the instances
+  amazon.aws.ec2_instance:
+    name: "{{ ocp_cluster_name }}-{{ item.role }}"
+    instance_type: "{{ ec2_instance_type[item.role] }}"
+    image_id: "{{ rhcos_ami[rhcos_ver] }}"
     key_name: "{{ ec2_key_name }}"
-    user_data: '{"ignition":{"config":{"replace":{"source":"http://10.0.255.100:80/caas/ignition/bootstrap.ign"}},"version":"3.1.0"}}'
+    user_data: '{"ignition":{"config":{"replace":{"source":"http://10.0.255.100:80/caas/ignition/{{ item.role }}.ign"}},"version":"3.1.0"}}'
     vpc_subnet_id: "{{ subnet_id }}"
-    group:
-      - "{{ ocp_cluster_name }}-master"
-      - "{{ ocp_cluster_name }}-worker"
-      - "{{ ocp_cluster_name }}-elb"
-      - "default"
+    security_groups: "{{ item.groups }}"
     volumes:
       - device_name: /dev/xvda
-        volume_type: gp2
-        volume_size: "{{ openshift_aws.bootstrap.root_vol_size }}"
-        delete_on_termination: true
-    instance_tags:
+        ebs:
+          volume_type: gp2
+          volume_size: "{{ ec2_volume_size_root[item.role] }}"
+          delete_on_termination: true
+    tags:
       OpenShiftClusterName: "{{ ocp_cluster_name }}"
       OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: bootstrap
-      Name: '{{ ocp_cluster_name }}-bootstrap'
+      OpenShiftRole: "{{ item.role }}"
       CLAP_ON: 'NEVER'
       CLAP_OFF: 'NEVER'
-    exact_count: "1"
-    count_tag:
-      OpenShiftClusterName: "{{ ocp_cluster_name }}"
-      OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: bootstrap
+    exact_count: "{{ item.count }}"
+    filters:
+      "tag:OpenShiftClusterName": "{{ ocp_cluster_name }}"
+      "tag:OpenShiftRole": "{{ item.role }}"
+      instance-state-name: [pending, running, stopping, stopped]
+    state: running
     wait: true
-  register: ec2_create_bootstrap_instance
-
-- name: Set Bootstrap instance ID
-  set_fact:
-    ec2_create_bootstrap_instance_ids: "{{ ec2_create_bootstrap_instance.tagged_instances | map(attribute='id') | list | sort }}"
-
-- name: Create master instance(s)
-  amazon.aws.ec2:
-    #region: "{{ aws_region }}"
-    instance_type: "{{ openshift_aws.master.instance_type }}"
-    image: "{{ rhcos_ami[ rhcos_ver ] }}"
-    key_name: "{{ ec2_key_name }}"
-    user_data: '{"ignition":{"config":{"replace":{"source":"http://10.0.255.100:80/caas/ignition/master.ign"}},"version":"3.1.0"}}'
-    vpc_subnet_id: "{{ subnet_id }}"
-    group:
-      - "{{ ocp_cluster_name }}-master"
-      - "{{ ocp_cluster_name }}-worker"
-      - "{{ ocp_cluster_name }}-elb"
-      - "default"
-    volumes:
-      - device_name: /dev/xvda
-        volume_type: gp2
-        volume_size: "{{ openshift_aws.master.root_vol_size }}"
-        delete_on_termination: true
-    instance_tags:
-      OpenShiftClusterName: "{{ ocp_cluster_name }}"
-      OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: master
-      Name: '{{ ocp_cluster_name }}-master'
-      CLAP_ON: 'NEVER'
-      CLAP_OFF: 'NEVER'
-    exact_count: "{{ master_count }}"
-    count_tag:
-      OpenShiftClusterName: "{{ ocp_cluster_name }}"
-      OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: master
-    wait: true
-  register: ec2_create_master_instances
-
-- name: Set master instance IDs
-  set_fact:
-    ec2_create_master_instance_ids: "{{ ec2_create_master_instances.tagged_instances | map(attribute='id') | list | sort }}"
-
-- name: Create worker instance(s)
-  amazon.aws.ec2:
-    instance_type: "{{ openshift_aws.worker.instance_type }}"
-    image: "{{ rhcos_ami[ rhcos_ver ] }}"
-    key_name: "{{ ec2_key_name }}"
-    user_data: '{"ignition":{"config":{"replace":{"source":"http://10.0.255.100:80/caas/ignition/worker.ign"}},"version":"3.1.0"}}'
-    vpc_subnet_id: "{{ subnet_id }}"
-    group:
-      - "{{ ocp_cluster_name }}-master"
-      - "{{ ocp_cluster_name }}-worker"
-      - "{{ ocp_cluster_name }}-elb"
-      - "default"
-    volumes:
-      - device_name: /dev/xvda
-        volume_type: gp2
-        volume_size: "{{ openshift_aws.worker.root_vol_size }}"
-        delete_on_termination: true
-    instance_tags:
-      OpenShiftClusterName: "{{ ocp_cluster_name }}"
-      OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: worker
-      Name: '{{ ocp_cluster_name }}-worker'
-      CLAP_ON: 'NEVER'
-      CLAP_OFF: 'NEVER'
-    #exact_count: "{{ worker_count }}"
-    exact_count: 3
-    count_tag:
-      OpenShiftClusterName: "{{ ocp_cluster_name }}"
-      OpenShiftClusterNameVerbose: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
-      OpenShiftRole: worker
-    wait: true
-  register: ec2_create_worker_instances
-
-- name: Set worker instance(s) IDs
-  set_fact:
-    ec2_create_worker_instance_ids: "{{ ec2_create_worker_instances.tagged_instances | map(attribute='id') | list | sort }}"
-
-- name: API Internal Target Group
-  elb_target_group:
-    name: "{{ ocp_cluster_name }}-aint"
-    protocol: tcp
-    port: 6443
-    vpc_id: '{{ vpc_id }}'
     validate_certs: '{{ aws_ssl_enabled }}'
-    target_type: instance
-    stickiness_enabled: false
-    stickiness_type: 'source_ip'
-    health_check_protocol: https
-    health_check_path: /readyz
-    health_check_port: 6443
-    health_check_interval: 10
-    healthy_threshold_count: 2
-    unhealthy_threshold_count: 2
-    state: present
-    wait_timeout: 300
-    wait: false
-    targets:
-      - Id: '{{ ec2_create_bootstrap_instance_ids[0] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[0] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[1] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[2] }}'
-        Port: 6443
+  loop: "{{ aws_nodes }}"
+  loop_control:
+    label: "{{ item.role }} x{{ item.count }}"
+  tags: [aws_api]
 
-- name: API External Target Group
-  elb_target_group:
-    name: "{{ ocp_cluster_name }}-aext"
-    protocol: tcp
-    port: 6443
-    vpc_id: '{{ vpc_id }}'
+# Read the IDs back rather than trusting the create results: with exact_count, instance_ids can list
+# only the instances a run changed.
+- name: Look up the instance IDs
+  amazon.aws.ec2_instance_info:
+    filters:
+      "tag:OpenShiftClusterName": "{{ ocp_cluster_name }}"
+      instance-state-name: [pending, running]
     validate_certs: '{{ aws_ssl_enabled }}'
-    target_type: instance
-    stickiness_enabled: false
-    stickiness_type: 'source_ip'
-    health_check_protocol: https
-    health_check_path: /readyz
-    health_check_port: 6443
-    health_check_interval: 10
-    healthy_threshold_count: 2
-    unhealthy_threshold_count: 2
-    state: present
-    wait_timeout: 300
-    wait: false
-    targets:
-      - Id: '{{ ec2_create_bootstrap_instance_ids[0] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[0] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[1] }}'
-        Port: 6443
-      - Id: '{{ ec2_create_master_instance_ids[2] }}'
-        Port: 6443
-  when: ( ocp_cluster_publish is match('External') )
+  register: aws_node_info
+  tags: [aws_api]
 
-- name: Machine Config Internal Target Group
-  elb_target_group:
-    name: "{{ ocp_cluster_name }}-sint"
-    protocol: tcp
-    port: 22623
-    vpc_id: '{{ vpc_id }}'
+- name: Set the instance ID lists
+  ansible.builtin.set_fact:
+    ec2_bootstrap_ids: "{{ aws_node_info.instances | selectattr('tags.OpenShiftRole', 'defined') | selectattr('tags.OpenShiftRole', 'eq', 'bootstrap') | map(attribute='instance_id') | sort }}"
+    ec2_master_ids: "{{ aws_node_info.instances | selectattr('tags.OpenShiftRole', 'defined') | selectattr('tags.OpenShiftRole', 'eq', 'master') | map(attribute='instance_id') | sort }}"
+    ec2_worker_ids: "{{ aws_node_info.instances | selectattr('tags.OpenShiftRole', 'defined') | selectattr('tags.OpenShiftRole', 'eq', 'worker') | map(attribute='instance_id') | sort }}"
+
+- name: Check the instance counts
+  ansible.builtin.assert:
+    that:
+      - ec2_bootstrap_ids | length == 1
+      - ec2_master_ids | length == master_count | int
+      - ec2_worker_ids | length == worker_count | int
+    fail_msg: >-
+      Found {{ ec2_bootstrap_ids | length }} bootstrap, {{ ec2_master_ids | length }} control plane and
+      {{ ec2_worker_ids | length }} worker instances tagged OpenShiftClusterName={{ ocp_cluster_name }};
+      expected 1, {{ master_count }} and {{ worker_count }}.
+
+# Target groups (created by load_balancer.yml): aint 6443 and sint 22623, plus aext 6443 when External.
+- name: Look up the target groups
+  community.aws.elb_target_group_info:
+    names: "{{ [ocp_cluster_name ~ '-aint', ocp_cluster_name ~ '-sint']
+               + ([ocp_cluster_name ~ '-aext'] if ocp_cluster_publish == 'External' else []) }}"
     validate_certs: '{{ aws_ssl_enabled }}'
-    target_type: instance
-    stickiness_enabled: false
-    stickiness_type: 'source_ip'
-    health_check_protocol: https
-    health_check_path: /healthz
-    health_check_port: 22623
-    health_check_interval: 10
-    healthy_threshold_count: 2
-    unhealthy_threshold_count: 2
-    state: present
-    wait_timeout: 300
-    wait: false
-    targets:
-      - Id: '{{ ec2_create_bootstrap_instance_ids[0] }}'
-        Port: 22623
-      - Id: '{{ ec2_create_master_instance_ids[0] }}'
-        Port: 22623
-      - Id: '{{ ec2_create_master_instance_ids[1] }}'
-        Port: 22623
-      - Id: '{{ ec2_create_master_instance_ids[2] }}'
-        Port: 22623
+  register: aws_target_groups
+  tags: [aws_api]
 
-- name: Ingress Classic Load Balancer
-  amazon.aws.ec2_elb_lb:
-    name: "{{ ocp_cluster_name }}-ingress"
+- name: Register the bootstrap and control plane nodes with the target groups
+  community.aws.elb_target:
+    target_group_arn: "{{ item.0.target_group_arn }}"
+    target_id: "{{ item.1 }}"
+    target_port: "{{ item.0.port }}"
     state: present
     validate_certs: '{{ aws_ssl_enabled }}'
-    scheme: 'internal'
-    subnets:
-      - '{{ subnet_id }}'
-    listeners:
-      - protocol: tcp
-        load_balancer_port: 80
-        instance_port: 80
-      - protocol: tcp
-        load_balancer_port: 443
-        instance_port: 443
-    health_check:
-      ping_protocol: http
-      ping_port: 1936
-      ping_path: "/healthz"
-      response_timeout: 4
-      interval: 5
-      unhealthy_threshold: 2
-      healthy_threshold: 2
-    instance_ids:
-      - '{{ ec2_create_worker_instance_ids[0] }}'
-      - '{{ ec2_create_worker_instance_ids[1] }}'
-      - '{{ ec2_create_worker_instance_ids[2] }}'
-
-# Create a target group with IP address targets
-#- name: Ingress HTTP Target Group
-#  elb_target_group:
-#    name: "{{ ocp_cluster_name }}-http"
-#    protocol: tcp
-#    port: 80
-#    vpc_id: '{{ vpc_id }}'
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    target_type: instance
-#    stickiness_enabled: false
-#    stickiness_type: 'source_ip'
-#    health_check_protocol: http
-#    health_check_path: /healthz
-#    health_check_port: 1936
-#    health_check_interval: 10
-#    healthy_threshold_count: 2
-#    unhealthy_threshold_count: 2
-#    state: present
-#    wait_timeout: 300
-#    wait: false
-#    targets:
-#      - Id: '{{ ec2_create_worker_instance_ids[0] }}'
-#        Port: 80
-#      - Id: '{{ ec2_create_worker_instance_ids[1] }}'
-#        Port: 80
-#      - Id: '{{ ec2_create_worker_instance_ids[2] }}'
-#        Port: 80
-
-# Create a target group with IP address targets
-#- name: Ingress HTTPS Target Group
-#  elb_target_group:
-#    name: "{{ ocp_cluster_name }}-https"
-#    protocol: tcp
-#    port: 443
-#    vpc_id: '{{ vpc_id }}'
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    target_type: instance
-#    stickiness_enabled: false
-#    stickiness_type: 'source_ip'
-#    health_check_protocol: http
-#    health_check_path: /healthz
-#    health_check_port: 1936
-#    health_check_interval: 10
-#    healthy_threshold_count: 2
-#    unhealthy_threshold_count: 2
-#    state: present
-#    wait_timeout: 300
-#    wait: false
-#    targets:
-#      - Id: '{{ ec2_create_worker_instance_ids[0] }}'
-#        Port: 443
-#      - Id: '{{ ec2_create_worker_instance_ids[1] }}'
-#        Port: 443
-#      - Id: '{{ ec2_create_worker_instance_ids[2] }}'
-#        Port: 443
+  loop: "{{ aws_target_groups.target_groups | default([]) | product(ec2_bootstrap_ids + ec2_master_ids) | list }}"
+  loop_control:
+    label: "{{ item.0.target_group_name }} <- {{ item.1 }}"
+  tags: [aws_api]
