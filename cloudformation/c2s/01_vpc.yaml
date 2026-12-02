@@ -47,7 +47,11 @@ Parameters:
     AllowedValues:
     - "internal"
     - "external"
-    Description: Allow external API access to the cluster
+    Description: >-
+      Must match publish in install-config.yaml (lower case here). "external" creates public subnets and an
+      internet gateway even when EgressMode is "none", for the external API load balancer (02) and the
+      external ingress load balancer. "External" is relative to the partition: in an ISO region the internet
+      gateway reaches that partition's network, not the commercial internet.
     Default: "internal"
     Type: String
 
@@ -57,10 +61,10 @@ Parameters:
     - "none"
     Description: >-
       "nat" creates public subnets, an internet gateway, and a NAT gateway with an EIP in each availability zone,
-      and routes the private subnets through them. "none" creates none of these: the private subnets get no
-      default route and reach AWS only through the VPC endpoints, which suits secret and ISO regions with no
-      internet path. The install docs note that NAT gateways are not required for some restricted network or
-      proxy scenarios.
+      and routes the private subnets through them. "none" creates no NAT gateways or EIPs, and no public subnets
+      or internet gateway unless Publish is "external": the private subnets get no default route and reach AWS
+      only through the VPC endpoints. The install docs note that NAT gateways are not required for some
+      restricted network or proxy scenarios.
     Default: "nat"
     Type: String
 
@@ -151,6 +155,11 @@ Conditions:
   DoNat: !Equals ['nat', !Ref EgressMode]
   DoNatAz2: !And [Condition: DoNat, Condition: DoAz2]
   DoNatAz3: !And [Condition: DoNat, Condition: DoAz3]
+  DoExternal: !Equals ['external', !Ref Publish]
+  # Public subnets and the internet gateway: needed for NAT egress or for external load balancers.
+  DoPublic: !Or [Condition: DoNat, Condition: DoExternal]
+  DoPublicAz2: !And [Condition: DoPublic, Condition: DoAz2]
+  DoPublicAz3: !And [Condition: DoPublic, Condition: DoAz3]
   DoEc2Endpoint: !Equals ['yes', !Ref CreateEc2Endpoint]
   DoElbEndpoint: !Equals ['yes', !Ref CreateElbEndpoint]
   DoStsEndpoint: !Equals ['yes', !Ref CreateStsEndpoint]
@@ -170,7 +179,7 @@ Resources:
 #        Value: owned
 
   PublicSubnet1:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::Subnet"
     Properties:
       VpcId: !Ref VPC
@@ -179,12 +188,14 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [!Ref InfrastructureName, "public", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
+      - Key: kubernetes.io/role/elb
+        Value: ""
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
   PublicSubnet2:
     Type: "AWS::EC2::Subnet"
-    Condition: DoNatAz2
+    Condition: DoPublicAz2
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [1, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
@@ -192,12 +203,14 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [!Ref InfrastructureName, "public", !Select [1, Fn::GetAZs: !Ref "AWS::Region"]]]
+      - Key: kubernetes.io/role/elb
+        Value: ""
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
   PublicSubnet3:
     Type: "AWS::EC2::Subnet"
-    Condition: DoNatAz3
+    Condition: DoPublicAz3
     Properties:
       VpcId: !Ref VPC
       CidrBlock: !Select [2, !Cidr [!Ref VpcCidr, 6, !Ref SubnetBits]]
@@ -205,11 +218,13 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [!Ref InfrastructureName, "public", !Select [2, Fn::GetAZs: !Ref "AWS::Region"]]]
+      - Key: kubernetes.io/role/elb
+        Value: ""
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
   InternetGateway:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::InternetGateway"
     Properties:
       Tags:
@@ -219,14 +234,14 @@ Resources:
 #        Value: owned
 
   GatewayToInternet:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::VPCGatewayAttachment"
     Properties:
       VpcId: !Ref VPC
       InternetGatewayId: !Ref InternetGateway
 
   PublicRouteTable:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::RouteTable"
     Properties:
       VpcId: !Ref VPC
@@ -237,7 +252,7 @@ Resources:
 #        Value: owned
 
   PublicRoute:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::Route"
     DependsOn: GatewayToInternet
     Properties:
@@ -246,7 +261,7 @@ Resources:
       GatewayId: !Ref InternetGateway
 
   PublicSubnetRouteTableAssociation1:
-    Condition: DoNat
+    Condition: DoPublic
     Type: "AWS::EC2::SubnetRouteTableAssociation"
     Properties:
       SubnetId: !Ref PublicSubnet1
@@ -254,13 +269,13 @@ Resources:
 
   PublicSubnetRouteTableAssociation2:
     Type: "AWS::EC2::SubnetRouteTableAssociation"
-    Condition: DoNatAz2
+    Condition: DoPublicAz2
     Properties:
       SubnetId: !Ref PublicSubnet2
       RouteTableId: !Ref PublicRouteTable
 
   PublicSubnetRouteTableAssociation3:
-    Condition: DoNatAz3
+    Condition: DoPublicAz3
     Type: "AWS::EC2::SubnetRouteTableAssociation"
     Properties:
       SubnetId: !Ref PublicSubnet3
@@ -480,7 +495,7 @@ Resources:
           Resource:
           - '*'
       RouteTableIds:
-      - !If [DoNat, !Ref PublicRouteTable, !Ref "AWS::NoValue"]
+      - !If [DoPublic, !Ref PublicRouteTable, !Ref "AWS::NoValue"]
       - !Ref PrivateRouteTable1
       - !If [DoAz2, !Ref PrivateRouteTable2, !Ref "AWS::NoValue"]
       - !If [DoAz3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
@@ -558,15 +573,15 @@ Outputs:
     Value: !Ref VPC
 
   PublicSubnetIds:
-    Condition: DoNat
-    Description: Subnet IDs of the public subnets (only when EgressMode is nat).
+    Condition: DoPublic
+    Description: Subnet IDs of the public subnets (when EgressMode is nat or Publish is external).
     Value:
       !Join [
         ",",
         [
           !Ref PublicSubnet1,
-          !If [DoNatAz2, !Ref PublicSubnet2, !Ref "AWS::NoValue"],
-          !If [DoNatAz3, !Ref PublicSubnet3, !Ref "AWS::NoValue"]
+          !If [DoPublicAz2, !Ref PublicSubnet2, !Ref "AWS::NoValue"],
+          !If [DoPublicAz3, !Ref PublicSubnet3, !Ref "AWS::NoValue"]
         ]
       ]
 
