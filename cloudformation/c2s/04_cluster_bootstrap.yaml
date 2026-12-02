@@ -253,30 +253,6 @@ Resources:
       - Key: !Join ["", ["kubernetes.io/cluster/", !Ref InfrastructureName]]
         Value: "owned"
 
-#  RegisterBootstrapApiTarget:
-#    Condition: DoRegistration
-#    Type: Custom::NLBRegister
-#    Properties:
-#      ServiceToken: !Ref RegisterNlbIpTargetsLambdaArn
-#      TargetArn: !Ref ExternalApiTargetGroupArn
-#      TargetIp: !GetAtt BootstrapInstance.PrivateIp
-
-#  RegisterBootstrapInternalApiTarget:
-#    Condition: DoRegistration
-#    Type: Custom::NLBRegister
-#    Properties:
-#      ServiceToken: !Ref RegisterNlbIpTargetsLambdaArn
-#      TargetArn: !Ref InternalApiTargetGroupArn
-#      TargetIp: !GetAtt BootstrapInstance.PrivateIp
-
-#  RegisterBootstrapInternalServiceTarget:
-#    Condition: DoRegistration
-#    Type: Custom::NLBRegister
-#    Properties:
-#      ServiceToken: !Ref RegisterNlbIpTargetsLambdaArn
-#      TargetArn: !Ref InternalServiceTargetGroupArn
-#      TargetIp: !GetAtt BootstrapInstance.PrivateIp
-
 Outputs:
   BootstrapInstanceId:
     Description: Bootstrap Instance ID.

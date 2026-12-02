@@ -133,7 +133,6 @@ Metadata:
         default: "STS Endpoint"
 
 Conditions:
-  DoExternal: !Equals ['external', !Ref Publish]
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
   DoNat: !Equals ['nat', !Ref EgressMode]
