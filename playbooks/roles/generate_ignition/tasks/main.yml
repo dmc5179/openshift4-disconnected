@@ -166,6 +166,30 @@
   tags:
     - manifests
 
+# AWS UPI (4.22 docs, "Creating the Kubernetes manifest and Ignition config files"): CloudFormation
+# (05, 06) builds the control plane and compute machines, so remove the manifests that would make the
+# machine API build them again. keep_worker_machinesets keeps the worker MachineSets for day 2; then
+# edit them to your subnets, security groups, AMI and instance profile.
+- name: Find machine API manifests that CloudFormation replaces (AWS UPI)
+  ansible.builtin.find:
+    paths: "{{ ignition_configs }}/openshift"
+    patterns: "{{ upi_machine_manifest_patterns + ([] if keep_worker_machinesets | bool else upi_worker_machineset_patterns) }}"
+  register: upi_machine_manifests
+  when: platform == 'aws'
+  tags:
+    - manifests
+
+- name: Remove machine API manifests that CloudFormation replaces (AWS UPI)
+  ansible.builtin.file:
+    path: "{{ item.path }}"
+    state: absent
+  loop: "{{ upi_machine_manifests.files | default([]) }}"
+  loop_control:
+    label: "{{ item.path | basename }}"
+  when: platform == 'aws'
+  tags:
+    - manifests
+
 - name: Set masters to unschedulable
   replace:
     path: "{{ ignition_configs }}/manifests/cluster-scheduler-02-config.yml"

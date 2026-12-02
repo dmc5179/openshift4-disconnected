@@ -75,3 +75,12 @@ filetranspiler_pip_requirements:
 filetranspiler_rpm_requirements:
   - 'python3-magic'
 
+
+# AWS UPI: machine API manifests removed after `create manifests` (CloudFormation builds the machines).
+upi_machine_manifest_patterns:
+  - '99_openshift-cluster-api_master-machines-*.yaml'
+  - '99_openshift-machine-api_master-control-plane-machine-set.yaml'
+upi_worker_machineset_patterns:
+  - '99_openshift-cluster-api_worker-machineset-*.yaml'
+# true keeps the worker MachineSets for day 2 (edit them to match your infrastructure first)
+keep_worker_machinesets: false
