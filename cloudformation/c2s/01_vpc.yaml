@@ -94,6 +94,16 @@ Parameters:
     Default: "no"
     Type: String
 
+  VpcEndpointServicePrefix:
+    AllowedPattern: ^[a-z0-9]+(\.[a-z0-9-]+)+$
+    ConstraintDescription: A dotted name such as com.amazonaws.
+    Description: >-
+      Prefix of the VPC endpoint service names: <prefix>.<region>.<service>. com.amazonaws in the commercial
+      partition. ISO partitions may use a different prefix; check with
+      `aws ec2 describe-vpc-endpoint-services --query ServiceNames` in the target region.
+    Default: "com.amazonaws"
+    Type: String
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -110,6 +120,7 @@ Metadata:
       - CreateEc2Endpoint
       - CreateElbEndpoint
       - CreateStsEndpoint
+      - VpcEndpointServicePrefix
     - Label:
         default: "Availability Zones"
       Parameters:
@@ -131,6 +142,8 @@ Metadata:
         default: "Elastic Load Balancing Endpoint"
       CreateStsEndpoint:
         default: "STS Endpoint"
+      VpcEndpointServicePrefix:
+        default: "VPC Endpoint Service Name Prefix"
 
 Conditions:
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
@@ -471,7 +484,7 @@ Resources:
       - !Ref PrivateRouteTable1
       - !If [DoAz2, !Ref PrivateRouteTable2, !Ref "AWS::NoValue"]
       - !If [DoAz3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
-      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "s3"]]
+      ServiceName: !Join [".", [!Ref VpcEndpointServicePrefix, !Ref "AWS::Region", "s3"]]
       VpcId: !Ref VPC
 
   # Interface endpoints for the AWS APIs the cluster calls (Installing on AWS 4.22, user-provisioned
@@ -499,7 +512,7 @@ Resources:
     Condition: DoEc2Endpoint
     Properties:
       VpcEndpointType: Interface
-      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "ec2"]]
+      ServiceName: !Join [".", [!Ref VpcEndpointServicePrefix, !Ref "AWS::Region", "ec2"]]
       PrivateDnsEnabled: true
       VpcId: !Ref VPC
       SecurityGroupIds:
@@ -514,7 +527,7 @@ Resources:
     Condition: DoElbEndpoint
     Properties:
       VpcEndpointType: Interface
-      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "elasticloadbalancing"]]
+      ServiceName: !Join [".", [!Ref VpcEndpointServicePrefix, !Ref "AWS::Region", "elasticloadbalancing"]]
       PrivateDnsEnabled: true
       VpcId: !Ref VPC
       SecurityGroupIds:
@@ -529,7 +542,7 @@ Resources:
     Condition: DoStsEndpoint
     Properties:
       VpcEndpointType: Interface
-      ServiceName: !Join [".", ["com.amazonaws", !Ref "AWS::Region", "sts"]]
+      ServiceName: !Join [".", [!Ref VpcEndpointServicePrefix, !Ref "AWS::Region", "sts"]]
       PrivateDnsEnabled: true
       VpcId: !Ref VPC
       SecurityGroupIds:
