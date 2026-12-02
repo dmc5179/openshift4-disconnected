@@ -65,30 +65,6 @@ Parameters:
       `openshift-install create ignition-configs`.
     Type: String
 
-#  AutoRegisterELB:
-#    AllowedValues:
-#    - "yes"
-#    - "no"
-#    Description: Do you want to invoke NLB registration, which requires a Lambda ARN parameter?
-#    Default: "yes"
-#    Type: String
-
-#  RegisterNlbIpTargetsLambdaArn:
-#    Description: ARN for NLB IP target registration lambda.
-#    Type: String
-
-#  ExternalApiTargetGroupArn:
-#    Description: ARN for external API load balancer target group.
-#    Type: String
-
-#  InternalApiTargetGroupArn:
-#    Description: ARN for internal API load balancer target group.
-#    Type: String
-
-#  InternalServiceTargetGroupArn:
-#    Description: ARN for internal service load balancer target group.
-#    Type: String
-
   MetadataHttpTokens:
     AllowedValues:
     - "optional"
@@ -120,14 +96,6 @@ Metadata:
       - VpcId
       - AllowedBootstrapSshCidr
       - BootstrapSubnet
-#    - Label:
-#        default: "Load Balancer Automation"
-#      Parameters:
-#      - AutoRegisterELB
-#      - RegisterNlbIpTargetsLambdaArn
-#      - ExternalApiTargetGroupArn
-#      - InternalApiTargetGroupArn
-#      - InternalServiceTargetGroupArn
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -147,11 +115,6 @@ Metadata:
         default: "Bootstrap Ignition Source"
       MasterSecurityGroupId:
         default: "Master Security Group ID"
-#      AutoRegisterELB:
-#        default: "Use Provided ELB Automation"
-
-#Conditions:
-#  DoRegistration: !Equals ["yes", !Ref AutoRegisterELB]
 
 Resources:
   BootstrapLaunchTemplate:

@@ -17,14 +17,6 @@ Parameters:
     Description: Current Red Hat Enterprise Linux CoreOS AMI to use for bootstrap.
     Type: AWS::EC2::Image::Id
 
-#  AutoRegisterELB:
-#    AllowedValues:
-#    - "yes"
-#    - "no"
-#    Description: Do you want to invoke NLB registration, which requires a Lambda ARN parameter?
-#    Default: "yes"
-#    Type: String
-
   Master0Subnet:
     Description: The subnet to launch the first master node into.
     Type: AWS::EC2::Subnet::Id
@@ -114,10 +106,6 @@ Parameters:
     Default: m5.xlarge
     Type: String
 
-#  RegisterNlbIpTargetsLambdaArn:
-#    Description: ARN for NLB IP target registration lambda.
-#    Type: String
-
   RootVolumeType:
     AllowedValues:
     - "gp3"
@@ -161,14 +149,6 @@ Metadata:
       - Master0Subnet
       - Master1Subnet
       - Master2Subnet
-#    - Label:
-#        default: "Load Balancer Automation"
-#      Parameters:
-#      - AutoRegisterELB
-#      - RegisterNlbIpTargetsLambdaArn
-#      - ExternalApiTargetGroupArn
-#      - InternalApiTargetGroupArn
-#      - InternalServiceTargetGroupArn
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -192,13 +172,6 @@ Metadata:
         default: "Ignition CA String"
       MasterSecurityGroupId:
         default: "Master Security Group ID"
-#      AutoRegisterDNS:
-#        default: "Use Provided DNS Automation"
-#      AutoRegisterELB:
-#        default: "Use Provided ELB Automation"
-
-#Conditions:
-#  DoRegistration: !Equals ["yes", !Ref AutoRegisterELB]
 
 Resources:
   MasterLaunchTemplate:
