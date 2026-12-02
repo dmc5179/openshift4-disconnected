@@ -324,3 +324,18 @@ Outputs:
           !GetAtt Master2.PrivateIp
         ]
       ]
+
+  InstanceIds:
+    Description: >-
+      Control plane instance IDs. Register them in 02's InternalApiTargetGroupArn and
+      InternalServiceTargetGroupArn, and in ExternalApiTargetGroupArn when Publish is external
+      (playbooks/cloudformation_targets.yaml does this).
+    Value:
+      !Join [
+        ",",
+        [
+          !Ref Master0,
+          !Ref Master1,
+          !Ref Master2
+        ]
+      ]

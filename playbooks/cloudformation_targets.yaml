@@ -1,0 +1,20 @@
+---
+# Register the bootstrap and control plane nodes from the c2s CloudFormation stacks (04, 05) with the
+# load balancer target groups from 02, and check that the stacks' Publish matches ocp_cluster_publish.
+#
+#   ansible-playbook cloudformation_targets.yaml -e cf_stack_infra=<02 stack> \
+#     -e cf_stack_bootstrap=<04 stack> -e cf_stack_masters=<05 stack>
+#
+# After bootstrap completes, remove the bootstrap node from the target groups:
+#   ... -e cf_targets_bootstrap_state=absent
+- hosts: helper_node
+  gather_facts: false
+  become: false
+  tasks:
+
+    - name: AWS | Register CloudFormation nodes with the load balancers
+      ansible.builtin.import_role:
+        name: provision_aws
+        tasks_from: cloudformation_targets
+      tags:
+        - cloudformation_targets

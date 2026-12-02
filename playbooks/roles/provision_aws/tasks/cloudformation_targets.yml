@@ -1,0 +1,81 @@
+---
+# Register the bootstrap and control plane nodes built by the c2s CloudFormation stacks
+# (cloudformation/c2s/04 and 05) with the target groups from 02. CloudFormation can't do this itself:
+# the target groups exist before the instances. When Publish is external, the nodes also go into the
+# external API target group.
+#
+# Also checks that the 02 stack was created with the same publish mode as install-config.yaml
+# (ocp_cluster_publish), so the load balancers, the install-config and the IngressController scope agree.
+#
+# Variables: cf_stack_infra (02), cf_stack_bootstrap (04), cf_stack_masters (05), aws_region,
+# ocp_cluster_publish, cf_targets_bootstrap_state (present, or absent once bootstrap is complete).
+
+- name: Check ocp_cluster_publish
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_publish in ['Internal', 'External']
+    fail_msg: "ocp_cluster_publish must be Internal or External, not '{{ ocp_cluster_publish }}'"
+
+- name: Read the CloudFormation stack outputs
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ item }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  loop:
+    - '{{ cf_stack_infra }}'
+    - '{{ cf_stack_bootstrap }}'
+    - '{{ cf_stack_masters }}'
+  register: cf_stacks_info
+
+- name: Collect the stack outputs
+  ansible.builtin.set_fact:
+    cf_infra_outputs: "{{ cf_stacks_info.results[0].cloudformation[cf_stack_infra].stack_outputs }}"
+    cf_bootstrap_outputs: "{{ cf_stacks_info.results[1].cloudformation[cf_stack_bootstrap].stack_outputs }}"
+    cf_masters_outputs: "{{ cf_stacks_info.results[2].cloudformation[cf_stack_masters].stack_outputs }}"
+
+- name: Check that the 02 stack's Publish matches ocp_cluster_publish
+  ansible.builtin.assert:
+    that:
+      - cf_infra_outputs.Publish is defined
+      - cf_infra_outputs.Publish == (ocp_cluster_publish | lower)
+    fail_msg: >-
+      Stack {{ cf_stack_infra }} has Publish={{ cf_infra_outputs.Publish | default('(no Publish output)') }}
+      but ocp_cluster_publish is {{ ocp_cluster_publish }}. Create 01-03 with Publish={{ ocp_cluster_publish | lower }}.
+
+- name: Build the target group and instance lists
+  ansible.builtin.set_fact:
+    cf_target_groups: >-
+      {{ [cf_infra_outputs.InternalApiTargetGroupArn, cf_infra_outputs.InternalServiceTargetGroupArn]
+         + ([cf_infra_outputs.ExternalApiTargetGroupArn] if ocp_cluster_publish == 'External' else []) }}
+    cf_master_ids: "{{ cf_masters_outputs.InstanceIds.split(',') }}"
+    cf_bootstrap_id: "{{ cf_bootstrap_outputs.BootstrapInstanceId }}"
+
+# Ports: target groups for 6443 and 22623 forward to the same port on the instance.
+- name: Register the control plane nodes
+  community.aws.elb_target:
+    target_group_arn: '{{ item.0 }}'
+    target_id: '{{ item.1 }}'
+    target_port: "{{ 22623 if item.0 == cf_infra_outputs.InternalServiceTargetGroupArn else 6443 }}"
+    state: present
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  loop: '{{ cf_target_groups | product(cf_master_ids) | list }}'
+
+- name: Register or deregister the bootstrap node
+  community.aws.elb_target:
+    target_group_arn: '{{ item }}'
+    target_id: '{{ cf_bootstrap_id }}'
+    target_port: "{{ 22623 if item == cf_infra_outputs.InternalServiceTargetGroupArn else 6443 }}"
+    state: "{{ cf_targets_bootstrap_state | default('present') }}"
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  loop: '{{ cf_target_groups }}'
+
+- name: DNS records to create
+  ansible.builtin.debug:
+    msg:
+      - "api-int -> {{ cf_infra_outputs.InternalApiLoadBalancerDnsName }} (private zone)"
+      - "api     -> {{ cf_infra_outputs.ExternalApiLoadBalancerDnsName if ocp_cluster_publish == 'External'
+                       else cf_infra_outputs.InternalApiLoadBalancerDnsName }}
+                    ({{ 'public zone of the partition' if ocp_cluster_publish == 'External' else 'private zone' }})"
+      - "*.apps  -> the router's load balancer, after install (internet-facing in the public subnets when External)"
