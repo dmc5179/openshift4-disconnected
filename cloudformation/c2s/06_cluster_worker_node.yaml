@@ -37,8 +37,9 @@ Parameters:
     Type: String
 
   WorkerInstanceProfileName:
-    Description: IAM profile to associate with worker nodes.
+    Description: IAM instance profile for the worker nodes. The default is the profile iam_roles.yaml creates.
     Type: String
+    Default: "openshift4-worker-profile"
 
   WorkerInstanceType:
     AllowedValues:
