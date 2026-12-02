@@ -77,8 +77,6 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [openshift4, "master", "role"]]
-      - Key: !Join ["", [kubernetes.io/cluster/, openshift4]]
-        Value: owned
 
   MasterInstanceProfile:
     Type: "AWS::IAM::InstanceProfile"
@@ -113,8 +111,6 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [openshift4, "worker", "role"]]
-      - Key: !Join ["", [kubernetes.io/cluster/, openshift4]]
-        Value: owned
 
   WorkerInstanceProfile:
     Type: "AWS::IAM::InstanceProfile"
@@ -160,8 +156,6 @@ Resources:
       Tags:
       - Key: "Name"
         Value: !Join ["-", [openshift4, "bootstrap", "role"]]
-      - Key: !Join ["", [kubernetes.io/cluster/, openshift4]]
-        Value: owned
 
   BootstrapInstanceProfile:
     Type: "AWS::IAM::InstanceProfile"
