@@ -1,50 +1,33 @@
 ---
+# Node security groups for the install_aws.yaml path, with the same rules as the CloudFormation path
+# (03_cluster_security.yaml and 04's bootstrap group): see templates/security-group-rules.yml.j2.
+# The groups used to allow every protocol and port from 0.0.0.0/0. There is no load balancer group:
+# NLBs take no security groups (ISO-region NLBs can't), so access is controlled on the nodes.
 
-- name: Create master security group
-  amazon.aws.ec2_group:
-    name: "{{ ocp_cluster_name }}-master"
-    description: master node security group
+- name: Render the security group rules
+  ansible.builtin.set_fact:
+    sg_rules: "{{ lookup('ansible.builtin.template', 'security-group-rules.yml.j2') | from_yaml }}"
+
+# Create all groups first: the master and worker rules refer to each other by name.
+- name: Create the node security groups
+  amazon.aws.ec2_security_group:
+    name: "{{ ocp_cluster_name }}-{{ item }}"
+    description: "{{ item }} node security group"
     vpc_id: '{{ vpc_id }}'
-    #ec2_url: '{{ ec2_endpoint }}'
     validate_certs: '{{ aws_ssl_enabled }}'
-    #region: '{{ aws_region }}'
+    purge_rules: false
     tags:
-      Name: '{{ ocp_cluster_name }}-master'
-    rules:
-      - proto: -1
-        from_port: 1
-        to_port: 65534
-        cidr_ip: 0.0.0.0/0
+      Name: "{{ ocp_cluster_name }}-{{ item }}"
+  loop: [master, worker, bootstrap]
 
-- name: Create worker security group
-  amazon.aws.ec2_group:
-    name: "{{ ocp_cluster_name }}-worker"
-    description: worker node security group
+- name: Set the node security group rules
+  amazon.aws.ec2_security_group:
+    name: "{{ ocp_cluster_name }}-{{ item }}"
+    description: "{{ item }} node security group"
     vpc_id: '{{ vpc_id }}'
-    #ec2_url: '{{ ec2_endpoint }}'
     validate_certs: '{{ aws_ssl_enabled }}'
-    #region: '{{ aws_region }}'
+    rules: '{{ sg_rules[item] }}'
+    purge_rules: true
     tags:
-      Name: "{{ ocp_cluster_name }}-worker"
-    rules:
-      - proto: -1
-        from_port: 1
-        to_port: 65534
-        cidr_ip: 0.0.0.0/0
-
-- name: Create elb security group
-  amazon.aws.ec2_group:
-    name: "{{ ocp_cluster_name }}-elb"
-    description: elb security group
-    vpc_id: '{{ vpc_id }}'
-    #ec2_url: '{{ ec2_endpoint }}'
-    validate_certs: '{{ aws_ssl_enabled }}'
-    #region: '{{ aws_region }}'
-    tags:
-      Name: "{{ ocp_cluster_name }}-elb"
-    rules:
-      - proto: -1
-        from_port: 1
-        to_port: 65534
-        cidr_ip: 0.0.0.0/0
-
+      Name: "{{ ocp_cluster_name }}-{{ item }}"
+  loop: [master, worker, bootstrap]

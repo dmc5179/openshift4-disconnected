@@ -1,0 +1,44 @@
+# Security group rules for the install_aws.yaml path, the same as the CloudFormation path
+# (cloudformation/c2s/03_cluster_security.yaml, and 04's bootstrap group). Rendered by
+# tasks/security_groups.yml. Group names: {{ ocp_cluster_name }}-master, -worker, -bootstrap.
+{% set master = ocp_cluster_name ~ '-master' %}
+{% set worker = ocp_cluster_name ~ '-worker' %}
+{# (proto, from, to, description) allowed between nodes, from both node groups #}
+{% set intra_common = [
+  ('udp', 4789, 4789, 'VXLAN'),
+  ('udp', 6081, 6081, 'Geneve'),
+  ('udp', 500, 500, 'IPsec IKE'),
+  ('udp', 4500, 4500, 'IPsec NAT-T'),
+  ('50', -1, -1, 'IPsec ESP'),
+  ('tcp', 9000, 9999, 'Internal cluster communication'),
+  ('udp', 9000, 9999, 'Internal cluster communication'),
+  ('tcp', 30000, 32767, 'Kubernetes ingress services'),
+  ('udp', 30000, 32767, 'Kubernetes ingress services'),
+] %}
+{% set master_only = [('tcp', 10250, 10259, 'Kubernetes kubelet, scheduler and controller manager')] %}
+{% set worker_only = [('tcp', 10250, 10250, 'Kubernetes secure kubelet port')] %}
+master:
+  - {proto: icmp, from_port: 0, to_port: 0, cidr_ip: '{{ vpc_cidr }}', rule_desc: ICMP}
+  - {proto: tcp, from_port: 22, to_port: 22, cidr_ip: '{{ vpc_cidr }}', rule_desc: SSH}
+  - {proto: tcp, from_port: 6443, to_port: 6443, cidr_ip: '{{ vpc_cidr }}', rule_desc: Kubernetes API}
+  - {proto: tcp, from_port: 22623, to_port: 22623, cidr_ip: '{{ vpc_cidr }}', rule_desc: Machine config server}
+  - {proto: tcp, from_port: 2379, to_port: 2380, group_name: '{{ master }}', rule_desc: etcd (control plane only)}
+{% if ocp_cluster_publish == 'External' %}
+  - {proto: tcp, from_port: 6443, to_port: 6443, cidr_ip: '{{ external_api_allowed_cidr }}', rule_desc: External API through the external NLB (client IPs are preserved)}
+{% endif %}
+{% for p, f, t, d in master_only + intra_common %}
+{% for src in [master, worker] %}
+  - {proto: '{{ p }}', from_port: {{ f }}, to_port: {{ t }}, group_name: '{{ src }}', rule_desc: '{{ d }}'}
+{% endfor %}
+{% endfor %}
+worker:
+  - {proto: icmp, from_port: 0, to_port: 0, cidr_ip: '{{ vpc_cidr }}', rule_desc: ICMP}
+  - {proto: tcp, from_port: 22, to_port: 22, cidr_ip: '{{ vpc_cidr }}', rule_desc: SSH}
+{% for p, f, t, d in worker_only + intra_common %}
+{% for src in [worker, master] %}
+  - {proto: '{{ p }}', from_port: {{ f }}, to_port: {{ t }}, group_name: '{{ src }}', rule_desc: '{{ d }}'}
+{% endfor %}
+{% endfor %}
+bootstrap:
+  - {proto: tcp, from_port: 22, to_port: 22, cidr_ip: '{{ vpc_cidr }}', rule_desc: SSH}
+  - {proto: tcp, from_port: 19531, to_port: 19531, cidr_ip: '{{ vpc_cidr }}', rule_desc: Bootstrap journal gateway (log gathering)}
