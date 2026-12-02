@@ -1,6 +1,17 @@
 ---
 # tasks file for generate_ignition
 
+# ocp_cluster_publish goes into install-config.yaml (publish) and the default IngressController (scope),
+# and must match the CloudFormation stacks' Publish (lower case there; see docs/vars-aws.md).
+- name: Check ocp_cluster_publish
+  ansible.builtin.assert:
+    that:
+      - ocp_cluster_publish in ['Internal', 'External']
+    fail_msg: "ocp_cluster_publish must be Internal or External, not '{{ ocp_cluster_publish }}'"
+  tags:
+    - manifests
+    - install-config
+
 - name: Remove existing ignition configs
   file:
     path: "{{ ignition_configs }}"
@@ -29,9 +40,9 @@
 
 - name: Generate SSH keypair for cluster nodes
   openssh_keypair:
-   path: "{{ ssh_key_file }}"
-   size: 4096
-   state: present
+    path: "{{ ssh_key_file }}"
+    size: 4096
+    state: present
   tags:
     - manifests
     - install-config
@@ -111,7 +122,7 @@
   when:
     - (platform is match("vmware"))
   tags:
-    - manifests 
+    - manifests
     - install-config
 
 - name: Copy template install-config.yaml
@@ -459,7 +470,7 @@
 #    state: present
 #  when: >
 #    (ansible_distribution == "RHEL" and
-#    ansible_distribution_major_version < '8') 
+#    ansible_distribution_major_version < '8')
 
 #- name: Install required RPMs for filetranspiler (RHEL 8)
 #  become: true

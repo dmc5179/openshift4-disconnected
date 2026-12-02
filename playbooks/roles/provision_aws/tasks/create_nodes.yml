@@ -139,7 +139,7 @@
       - Id: '{{ ec2_create_master_instance_ids[2] }}'
         Port: 6443
 
-- name: API Internal Target Group
+- name: API External Target Group
   elb_target_group:
     name: "{{ ocp_cluster_name }}-aext"
     protocol: tcp
@@ -214,13 +214,13 @@
         load_balancer_port: 443
         instance_port: 443
     health_check:
-        ping_protocol: http 
-        ping_port: 1936
-        ping_path: "/healthz"
-        response_timeout: 4
-        interval: 5
-        unhealthy_threshold: 2
-        healthy_threshold: 2
+      ping_protocol: http
+      ping_port: 1936
+      ping_path: "/healthz"
+      response_timeout: 4
+      interval: 5
+      unhealthy_threshold: 2
+      healthy_threshold: 2
     instance_ids:
       - '{{ ec2_create_worker_instance_ids[0] }}'
       - '{{ ec2_create_worker_instance_ids[1] }}'

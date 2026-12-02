@@ -119,18 +119,28 @@
       - Protocol: TCP
         Port: 22623
         DefaultActions:
-          - Type: forward 
+          - Type: forward
             TargetGroupName: "{{ ocp_cluster_name }}-sint"
 
+- name: Check public subnets for the external API load balancer
+  ansible.builtin.assert:
+    that:
+      - public_subnet_ids is defined
+      - public_subnet_ids | length > 0
+    fail_msg: ocp_cluster_publish is External, so set public_subnet_ids (subnets routed to an internet gateway).
+  when: ( ocp_cluster_publish is match('External') )
+
+# Internet-facing: reachable from outside the VPC on the partition's network (in an ISO region, that
+# partition's network, not the commercial internet). No security groups, like the internal NLB: ISO NLBs
+# can't take them, so access to 6443 is controlled on the control plane nodes' security group.
 - name: API External Load Balancer
   community.aws.elb_network_lb:
     name: "{{ ocp_cluster_name }}-ext"
     state: present
     validate_certs: '{{ aws_ssl_enabled }}'
-    purge_listeners: false  
-    scheme: 'internal'
-    subnets:
-      - '{{ subnet_id }}'
+    purge_listeners: false
+    scheme: 'internet-facing'
+    subnets: '{{ public_subnet_ids }}'
     listeners:
       - Protocol: TCP
         Port: 6443
@@ -144,7 +154,7 @@
 #    name: "{{ ocp_cluster_name }}-ingress"
 #    state: present
 #    validate_certs: '{{ aws_ssl_enabled }}'
-#    purge_listeners: false  
+#    purge_listeners: false
 #    scheme: 'internal'
 #    subnets:
 #      - '{{ subnet_id }}'

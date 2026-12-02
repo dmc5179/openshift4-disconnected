@@ -1,0 +1,53 @@
+# c2s CloudFormation templates (OpenShift UPI on AWS)
+
+Templates for a user-provisioned OpenShift cluster in AWS secret and ISO regions (`us-iso-*`,
+`us-isob-*`, `us-isof-*`). They are partition-neutral (`${AWS::Partition}`, `${AWS::URLSuffix}`,
+`VpcEndpointServicePrefix`), so the same set also runs in commercial AWS and GovCloud for testing
+(see `tests/TESTING.md`).
+
+## Publish: Internal or External
+
+`ocp_cluster_publish` (Ansible, `Internal`/`External`) and the stacks' `Publish` parameter
+(`internal`/`external`) must agree. They are linked like this:
+
+| Setting | Where | Internal | External |
+|---|---|---|---|
+| `publish` in install-config.yaml | Ansible `generate_ignition` (`install-config.yaml.j2`) | `Internal` | `External` |
+| IngressController `scope` | Ansible `generate_ignition` (`cluster-ingress-default-ingresscontroller.yaml.j2`) | internal NLB in the private subnets (`kubernetes.io/role/internal-elb`) | internet-facing NLB in the public subnets (`kubernetes.io/role/elb`, 01) |
+| Public subnets, internet gateway | 01 `Publish` | only with `EgressMode=nat` | always |
+| External API NLB `<id>-ext`, target group `<id>-aext` | 02 `Publish`, `PublicSubnets` | none | created |
+| 6443 open to clients outside the VPC | 03 `Publish`, `ExternalApiAllowedCidr` | VPC CIDR only | also `ExternalApiAllowedCidr` |
+| Target registration | Ansible `cloudformation_targets.yaml` | internal API + machine config groups | also the external API group |
+
+"External" is relative to the partition. In an ISO region, internet-facing load balancers and
+internet gateways reach that partition's network, not the commercial internet. External gives the
+cluster no access to commercial endpoints: the mirror registry, ISO endpoints and region CA are
+needed either way.
+
+No NLB here has security groups, in any partition. ISO-region NLBs can't take them (verified in
+`us-iso-east-1`, assumed for every ISO region until proven otherwise). An NLB without security
+groups keeps the client's IP, so access is controlled by the node security groups in 03.
+
+## Order
+
+The infra ID is fixed (the same `InfrastructureName` in every stack and in Ansible
+`infrastructure_id`), so 01–03 can be created days before the ignition configs.
+
+1. `iam_roles.yaml` (once per account; roles are shared across clusters).
+2. `01_vpc.yaml` → outputs `VpcId`, `PrivateSubnetIds`, `PublicSubnetIds` (when created).
+3. `02_cluster_infra.yaml` with `PrivateSubnets`, and `PublicSubnets` for External. Request DNS now:
+   - `api-int` → `InternalApiLoadBalancerDnsName` (private zone);
+   - `api` → `InternalApiLoadBalancerDnsName` for Internal, `ExternalApiLoadBalancerDnsName` (the
+     partition's public zone, or the DNS that serves that network) for External.
+4. `03_cluster_security.yaml` with the same `Publish`, and `ExternalApiAllowedCidr` for External.
+5. When DNS works: Ansible `generate_ignition.yaml` (manifests, infra ID rewrite, ignition configs),
+   then within 12 hours:
+6. `04_cluster_bootstrap.yaml`, `05_cluster_master_nodes.yaml`.
+7. `ansible-playbook cloudformation_targets.yaml -e cf_stack_infra=… -e cf_stack_bootstrap=… -e cf_stack_masters=…`
+   (checks 02's `Publish` against `ocp_cluster_publish`, then registers the nodes). Without Ansible:
+   `aws elbv2 register-targets --target-group-arn <arn> --targets Id=<instance>,Port=<6443|22623>`
+   for each target group and node.
+8. `06_cluster_worker_node.yaml`, at least twice (the docs require two compute machines).
+9. After `openshift-install wait-for bootstrap-complete`: rerun step 7 with
+   `-e cf_targets_bootstrap_state=absent`, then delete the 04 stack.
+10. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`).

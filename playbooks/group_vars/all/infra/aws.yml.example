@@ -1,10 +1,10 @@
 ---
-  
+
 # AWS supports jumbo frames. Some private AWS regions
 # will need a lower value here, around 8000
 mtu: 9000
 
-aws_region: 'us-east-1'
+# aws_region: 'us-east-1'  # commercial; the us-iso-east-1 value below is the one in effect
 
 rhcos_ami:
   '4.6.8': 'ami-01d4ce8cb7734d27b'
@@ -21,6 +21,16 @@ ec2_key_name: ''
 
 vpc_id: 'vpc-'
 subnet_id: 'subnet-'
+
+# Only for ocp_cluster_publish: External (install_aws.yaml path): subnets routed to an internet gateway,
+# for the internet-facing API load balancer. In an ISO region they face that partition's network.
+public_subnet_ids: []
+
+# CloudFormation path (cloudformation/c2s/): stack names read by cloudformation_targets.yaml
+#cf_stack_infra: '<infra_id>-infra'          # 02_cluster_infra.yaml
+#cf_stack_bootstrap: '<infra_id>-bootstrap'  # 04_cluster_bootstrap.yaml
+#cf_stack_masters: '<infra_id>-masters'      # 05_cluster_master_nodes.yaml
+#cf_targets_bootstrap_state: present         # absent after bootstrap completes
 
 ec2_instance_type:
   bootstrap: i3.large

@@ -21,7 +21,7 @@ Copy the file 'playbooks/group_vars/all/infra/all.yml.example' to 'playbooks/gro
 | master_count                                 | 3                                                   | Number of master nodes                                                           |
 | worker_count                                 | 3                                                   | Number of worker nodes                                                           |
 | fips_enabled                                 | false                                               | Enable FIPS                                                                      |
-| ocp_cluster_publish                          | 'Internal'                                          | Publish load balancers external or internal                                      |
+| ocp_cluster_publish                          | 'Internal'                                          | Internal or External. Sets install-config publish and the IngressController scope; must match the CloudFormation stacks' Publish (lower case there) |
 | ocp_base_domain                              | 'example.com'                                       | OpenShift base DNS name                                                          |
 | ocp_cluster_name                             | 'caas'                                              | OpenShift cluster name                                                           |
 | ssh_public_key_file                          | '{{ ansible_env.HOME }}/.ssh/id_rsa.pub'            | Location of ssh key to use for RHCOS nodes                                       |
