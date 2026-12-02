@@ -54,9 +54,9 @@ Parameters:
 
   IgnitionLocation:
     Description: >-
-      Ignition config file location. (Ex: s3://my-s3-bucket/bootstrap.ign)
+      Location of bootstrap.ign, from the same create ignition-configs run as CertificateAuthorities
+      (for example s3://my-bucket/bootstrap.ign).
     Type: String
-    Default: "s3://dan-combine/bootstrap.ign"
 
   CertificateAuthorities:
     Description: >-
