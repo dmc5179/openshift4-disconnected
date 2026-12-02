@@ -15,9 +15,10 @@ Parameters:
     Default: "abc123"
 
   RhcosAmi:
-    Description: Current Red Hat Enterprise Linux CoreOS AMI to use for bootstrap.
+    Description: >-
+      RHCOS AMI ID for the bootstrap node. ISO regions have no Red Hat published AMI; use the AMI you built
+      for this region.
     Type: AWS::EC2::Image::Id
-    Default: "ami-01c8b6b6082a42b91"
 
   BootstrapInstanceType:
     Description: >-
