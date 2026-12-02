@@ -125,6 +125,16 @@ Parameters:
     Type: String
     Default: "gp3"
 
+  MetadataHttpTokens:
+    AllowedValues:
+    - "optional"
+    - "required"
+    Description: >-
+      Instance metadata service (IMDS) token setting. "required" allows only IMDSv2. The hop limit is 2 so
+      pods on the pod network can still reach IMDS.
+    Type: String
+    Default: "optional"
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -167,9 +177,21 @@ Metadata:
         default: "Worker Security Group ID"
 
 Resources:
+  WorkerLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: !Ref MetadataHttpTokens
+          HttpPutResponseHopLimit: 2
+
   Worker:
     Type: AWS::EC2::Instance
     Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref WorkerLaunchTemplate
+        Version: !GetAtt WorkerLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
       BlockDeviceMappings:
       - DeviceName: /dev/xvda

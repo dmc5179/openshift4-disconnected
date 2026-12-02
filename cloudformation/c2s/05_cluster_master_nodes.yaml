@@ -139,6 +139,16 @@ Parameters:
     Type: String
     Default: "gp3"
 
+  MetadataHttpTokens:
+    AllowedValues:
+    - "optional"
+    - "required"
+    Description: >-
+      Instance metadata service (IMDS) token setting. "required" allows only IMDSv2. The hop limit is 2 so
+      pods on the pod network can still reach IMDS.
+    Type: String
+    Default: "optional"
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -202,9 +212,21 @@ Metadata:
 #  DoRegistration: !Equals ["yes", !Ref AutoRegisterELB]
 
 Resources:
+  MasterLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: !Ref MetadataHttpTokens
+          HttpPutResponseHopLimit: 2
+
   Master0:
     Type: AWS::EC2::Instance
     Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref MasterLaunchTemplate
+        Version: !GetAtt MasterLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
@@ -260,6 +282,9 @@ Resources:
   Master1:
     Type: AWS::EC2::Instance
     Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref MasterLaunchTemplate
+        Version: !GetAtt MasterLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
       BlockDeviceMappings:
       - DeviceName: /dev/xvda
@@ -315,6 +340,9 @@ Resources:
   Master2:
     Type: AWS::EC2::Instance
     Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref MasterLaunchTemplate
+        Version: !GetAtt MasterLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
       BlockDeviceMappings:
       - DeviceName: /dev/xvda

@@ -83,6 +83,16 @@ Parameters:
 #    Description: ARN for internal service load balancer target group.
 #    Type: String
 
+  MetadataHttpTokens:
+    AllowedValues:
+    - "optional"
+    - "required"
+    Description: >-
+      Instance metadata service (IMDS) token setting. "required" allows only IMDSv2. The hop limit is 2 so
+      pods on the pod network can still reach IMDS.
+    Type: String
+    Default: "optional"
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -135,6 +145,15 @@ Metadata:
 #  DoRegistration: !Equals ["yes", !Ref AutoRegisterELB]
 
 Resources:
+  BootstrapLaunchTemplate:
+    Type: AWS::EC2::LaunchTemplate
+    Properties:
+      LaunchTemplateData:
+        MetadataOptions:
+          HttpEndpoint: enabled
+          HttpTokens: !Ref MetadataHttpTokens
+          HttpPutResponseHopLimit: 2
+
 
 #  BootstrapIamRole:
 #    Type: AWS::IAM::Role
@@ -199,6 +218,9 @@ Resources:
   BootstrapInstance:
     Type: AWS::EC2::Instance
     Properties:
+      LaunchTemplate:
+        LaunchTemplateId: !Ref BootstrapLaunchTemplate
+        Version: !GetAtt BootstrapLaunchTemplate.LatestVersionNumber
       ImageId: !Ref RhcosAmi
       IamInstanceProfile: 'Combine-Policy-TSInstanceProfileWLDEVELOPER-1BU3AI9ABLXLB'
       InstanceType: !Ref BootstrapInstanceType
