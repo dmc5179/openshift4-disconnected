@@ -126,51 +126,6 @@ Resources:
           HttpTokens: !Ref MetadataHttpTokens
           HttpPutResponseHopLimit: 2
 
-
-#  BootstrapIamRole:
-#    Type: AWS::IAM::Role
-#    Properties:
-#      RoleName: !Join ["-", [!Ref InfrastructureName, "bootstrap", "role"]]
-#      AssumeRolePolicyDocument:
-#        Version: "2012-10-17"
-#        Statement:
-#        - Effect: "Allow"
-#          Principal:
-#            Service:
-#            - "ec2.amazonaws.com"
-#          Action:
-#          - "sts:AssumeRole"
-#      Path: "/"
-#      Policies:
-#      - PolicyName: !Join ["-", [!Ref InfrastructureName, "bootstrap", "policy"]]
-#        PolicyDocument:
-#          Version: "2012-10-17"
-#          Statement:
-#          - Effect: "Allow"
-#            Action: "ec2:Describe*"
-#            Resource: "*"
-#          - Effect: "Allow"
-#            Action: "ec2:AttachVolume"
-#            Resource: "*"
-#          - Effect: "Allow"
-#            Action: "ec2:DetachVolume"
-#            Resource: "*"
-#          - Effect: "Allow"
-#            Action: "s3:GetObject"
-#            Resource: "*"
-#      Tags:
-#      - Key: "Name"
-#        Value: !Join ["-", [!Ref InfrastructureName, "bootstrap", "role"]]
-#      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
-#        Value: owned
-
-#  BootstrapInstanceProfile:
-#    Type: "AWS::IAM::InstanceProfile"
-#    Properties:
-#      InstanceProfileName: !Join ["-", [!Ref InfrastructureName, "bootstrap", "profile"]]
-#      Roles:
-#      - Ref: "BootstrapIamRole"
-
   BootstrapSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
