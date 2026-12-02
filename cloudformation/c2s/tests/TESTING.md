@@ -1,0 +1,83 @@
+# Testing the c2s templates and playbooks outside the ISO regions
+
+Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
+unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
+
+Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run.
+
+## Levels
+
+| Level | What | Where | Tool |
+|---|---|---|---|
+| L0 | cfn-lint against commercial, GovCloud and ISO region specs; yamllint; Ansible syntax; no literal partitions or suffixes; no security groups on NLBs | Local, no AWS calls | `tests/static.sh` |
+| L1 | Create 01–03 (and `iam_roles.yaml`) with no instances, check what AWS built, delete | Commercial, then GovCloud | `tests/stack-test.sh <scenario> --region <r> --yes` |
+| L2 | Full UPI install with the templates and playbooks: internal and external | Commercial (GovCloud if possible) | Run book below |
+| L3 | What only an ISO region can show | ISO regions | Not here; see "ISO only" |
+
+`stack-test.sh` without `--yes` only prints the commands. With `--yes` it tags every stack
+`Purpose=c2s-template-test`, uses a throwaway infra ID (`c2st<MMDDhhmm>`), and deletes the stacks
+on exit (`--keep` to inspect). `iam` refuses to run if `openshift4-*` roles already exist in the
+account, because the role names are fixed. Cost of an L1 run: a few interface endpoints and NLBs for
+minutes; `internal-nat` adds two NAT gateways.
+
+## Matrix
+
+C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree with the template.
+
+| # | What is verified | Templates / playbooks | Level | C | G | ISO only? |
+|---|---|---|---|---|---|---|
+| T1 | Templates valid in every region spec, including ISO | all | L0 | — | — | no (done locally) |
+| T2 | `EgressMode=none`: no IGW, NAT or EIP; private subnets reach EC2/ELB/STS only through endpoints | 01 | L1 `internal-isolated` | ✓ | ✓ | no |
+| T3 | `Publish=external` + `EgressMode=none`: public subnets and IGW, no NAT (P2) | 01 | L1 `external-isolated` | ✓ | ✓ | no |
+| T4 | Subnet role tags: `internal-elb` on private, `elb` on public (A15, P2) | 01 | L1 | ✓ | ✓ | no |
+| T5 | Internal and external NLBs have **no security groups**, correct scheme (P1) | 02 | L1 | ✓ | ✓ | Behaviour already verified in `us-iso-east-1`; commercial shows the template creates them SG-less |
+| T6 | 6443 from `ExternalApiAllowedCidr` only for external (P1) | 03 | L1 | ✓ | ✓ | no |
+| T7 | Rules reject external without `PublicSubnets` / `ExternalApiAllowedCidr` | 02, 03 | L1 `negative` | ✓ | — | no |
+| T8 | `${AWS::Partition}` in ARNs: bootstrap S3 resource is `arn:aws-us-gov:…` in GovCloud (A18, B3) | iam_roles | L1 `iam` | ✓ | ✓ (the real test) | ISO partition names only |
+| T9 | `ec2.${AWS::URLSuffix}` trust principal works (B1) | iam_roles | L1 `iam`, L2 | ✓ | ✓ | **yes** for the ISO suffixes (`c2s.ic.gov`, `sc2s.sgov.gov`, `csp.hci.ic.gov`): commercial and GovCloud both use `amazonaws.com` |
+| T10 | `VpcEndpointServicePrefix` plumbing (B2) | 01 | L1 | ✓ (`com.amazonaws`) | ✓ | **yes** for the ISO prefix values |
+| T11 | Fixed infra ID: 01–03 created first, `generate_ignition` rewrites the random ID, no leftovers (C3, C6) | 01–06, `generate_ignition` | L2 | ✓ | | no |
+| T12 | Bootstrap boots from `s3://` with the `CertificateAuthorities` parameter (A8) | 04 | L2 | ✓ | | Region CA trust: see T19 |
+| T13 | Instance profiles from parameters, IMDSv2 `required`, gp3, `m5.xlarge` bootstrap (A5, A10, A16, A17) | 04–06, iam_roles | L2 | ✓ | | Instance type and gp3 availability per ISO region (B6) |
+| T14 | `cloudformation_targets.yaml`: Publish check stops on a mismatch; registers bootstrap and masters in `aint`/`sint` (+`aext`); `cf_targets_bootstrap_state=absent` removes bootstrap (P3, P4). **Link:** 02 `Publish` output ↔ `ocp_cluster_publish` | 02, 04, 05, `provision_aws` | L2 | ✓ | | no |
+| T15 | External API reachable through `<id>-ext` from `ExternalApiAllowedCidr`, refused from elsewhere; health checks pass with SG-less NLB (P1, P3) | 02, 03 | L2 | ✓ | | Only "which network is the partition's internet" |
+| T16 | External ingress: router NLB is internet-facing in the `elb`-tagged public subnets. **Link:** IngressController `scope` from `ocp_cluster_publish` ↔ 01 tags | 01, `generate_ignition` | L2 | ✓ | | no |
+| T17 | Internal ingress: router NLB internal, in `internal-elb` subnets | 01, `generate_ignition` | L2 | ✓ | | no |
+| T18 | `install_aws.yaml` path: external API NLB internet-facing in `public_subnet_ids` (P4) | `provision_aws` | L2 | blocked: `create_nodes.yml` uses `amazon.aws.ec2`, removed from current amazon.aws (see remaining changes) | | no |
+| T19 | Ignition trusts the endpoint's CA from `CertificateAuthorities`. Commercial stand-in: serve `bootstrap.ign` over HTTPS from a host in the VPC with a private CA, pass that CA, use an `https://` `IgnitionLocation` | 04 | L2 | ✓ (mechanism) | | **yes**: which CA ISO S3 presents and whether the AMI already trusts it (B5, B10) |
+| T20 | Disconnected behaviour: `EgressMode=none` + mirror registry + endpoints, nothing reaches the commercial internet | 01, `generate_ignition` (mirror, `additionalTrustBundle`) | L2 | ✓ | ✓ | ISO endpoint names in install-config (`serviceEndpoints`) |
+
+## L2 run book (commercial)
+
+1. L0 and the L1 scenarios pass in the target region.
+2. Build a mirror registry reachable from the VPC (EgressMode none) and mirror the release.
+3. Run "Order" from `../README.md` twice: once with `ocp_cluster_publish: Internal`, once with
+   `External` (`ExternalApiAllowedCidr` = the tester's address). Use a commercial RHCOS AMI.
+4. Record for each T-row: pass/fail, the command and its output, in `tests/results/<date>-<region>.md`.
+5. For T14, also run `cloudformation_targets.yaml` once with a deliberately wrong
+   `ocp_cluster_publish` and check it stops before registering anything.
+
+## ISO only (what stays unverified after L1 and L2)
+
+| Item | Why it can't be tested elsewhere | Related |
+|---|---|---|
+| `ec2.<URLSuffix>` principal with ISO suffixes | Only ISO partitions have those suffixes | B1 |
+| Endpoint service prefix and which endpoint services exist | Only listed in the ISO region | B2, B8 |
+| Region CA on S3/EC2 endpoints; whether the custom AMI trusts it | ISO-only PKI | B5, B10 |
+| Customer-built RHCOS AMI | Red Hat publishes none for ISO | A6 |
+| Instance families, gp3, AZ count per region | Region-specific | B6, B7 |
+| NLBs reject security groups | Verified in `us-iso-east-1`; other ISO regions assumed | P1 |
+| What "external" reaches (the partition's network) and its public DNS | Partition network | P5 |
+| ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | B9, C8 |
+
+## Results that would change ISO-side work
+
+- T5/T15: if the SG-less external NLB fails health checks or blocks clients in commercial, the same
+  design fails in ISO; fix in 03 before any ISO run.
+- T8/T9: a GovCloud failure means a partition string is still hard-coded somewhere; ISO would fail
+  the same way.
+- T16: if the router NLB doesn't pick the `elb`-tagged subnets, ISO external ingress breaks too
+  (needs the `kubernetes.io/cluster/<id>` subnet tag, which conflicts with the fixed-ID VPC reuse).
+- T19: if Ignition ignores `CertificateAuthorities` for the config fetch, B5 needs the AMI route.
+- Upstream's UPI 03 also allows 6443 only from the VPC CIDR. If T15 shows upstream's external path
+  depends on something else, revisit `ExternalApiAllowedCidr`.

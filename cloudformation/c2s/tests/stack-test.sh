@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# Deploy-level tests of the c2s templates in commercial AWS or GovCloud. Creates no instances: only
+# 01 (VPC), 02 (load balancers), 03 (security groups), and optionally iam_roles.yaml, then checks
+# what AWS actually built and deletes the stacks.
+#
+#   stack-test.sh <scenario> --region <region> [--yes] [--keep] [--id <infra-id>]
+#
+# Without --yes it only prints what it would do. See TESTING.md for what each scenario verifies.
+#
+# Scenarios:
+#   internal-isolated   Publish=internal, EgressMode=none, EC2/ELB/STS endpoints (the ISO default shape)
+#   external-isolated   Publish=external, EgressMode=none: public subnets + IGW, no NAT, external NLB
+#   internal-nat        Publish=internal, EgressMode=nat
+#   negative            Rules: external without PublicSubnets (02) or ExternalApiAllowedCidr (03) must fail
+#   iam                 iam_roles.yaml (fixed openshift4-* names: refuses if they already exist)
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+c2s=$(dirname "$here")
+scenario=${1:-}
+shift || true
+region=${AWS_REGION:-}
+yes=false
+keep=false
+id="c2st$(date +%m%d%H%M)"
+# Documentation range (RFC 5737): the rule exists but admits no real client.
+test_cidr=203.0.113.0/24
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --region) region=$2; shift 2 ;;
+    --yes) yes=true; shift ;;
+    --keep) keep=true; shift ;;
+    --id) id=$2; shift 2 ;;
+    *) echo "unknown option $1" >&2; exit 2 ;;
+  esac
+done
+[ -n "$scenario" ] && [ -n "$region" ] || { sed -n '2,16p' "$0"; exit 2; }
+
+export AWS_REGION=$region AWS_PAGER=""
+fails=0
+created=()
+
+run() {
+  if $yes; then "$@"; else printf 'DRY RUN:'; printf ' %q' "$@"; echo; fi
+}
+check() { # check <description> <expected> <actual>
+  if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1: expected '$2', got '$3'"; fails=$((fails + 1)); fi
+}
+out() { # out <stack> <output key>
+  aws cloudformation describe-stacks --stack-name "$1" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]" --output text
+}
+deploy() { # deploy <stack> <template> [Key=Value ...]
+  local stack=$1 tpl=$2
+  shift 2
+  run aws cloudformation deploy --stack-name "$stack" --template-file "$c2s/$tpl" \
+    --capabilities CAPABILITY_NAMED_IAM --no-fail-on-empty-changeset \
+    --tags Purpose=c2s-template-test "Scenario=$scenario" \
+    --parameter-overrides "$@"
+  created+=("$stack")
+}
+# shellcheck disable=SC2329 # called by the EXIT trap
+cleanup() {
+  $yes || return 0
+  if $keep; then echo "kept: ${created[*]:-none}"; return 0; fi
+  local i
+  for ((i = ${#created[@]} - 1; i >= 0; i--)); do
+    aws cloudformation delete-stack --stack-name "${created[$i]}"
+    aws cloudformation wait stack-delete-complete --stack-name "${created[$i]}" || echo "WARN: delete ${created[$i]} failed"
+  done
+}
+trap cleanup EXIT
+
+if $yes; then
+  echo "Account: $(aws sts get-caller-identity --query Account --output text), region $region, infra ID $id"
+  partition=$(aws sts get-caller-identity --query Arn --output text | cut -d: -f2)
+  echo "Partition: $partition"
+fi
+
+vpc_stack() { # vpc_stack <publish> <egress>
+  deploy "$id-vpc" 01_vpc.yaml InfrastructureName="$id" Publish="$1" EgressMode="$2" \
+    AvailabilityZoneCount=2 CreateEc2Endpoint=yes CreateElbEndpoint=yes CreateStsEndpoint=yes
+}
+infra_stacks() { # infra_stacks <publish>
+  local publish=$1 vpc priv pub
+  if $yes; then
+    vpc=$(out "$id-vpc" VpcId); priv=$(out "$id-vpc" PrivateSubnetIds); pub=$(out "$id-vpc" PublicSubnetIds)
+  else
+    vpc="vpc-DRYRUN"; priv="subnet-a,subnet-b"; pub="subnet-c,subnet-d"
+  fi
+  [ "$pub" = None ] && pub=""
+  deploy "$id-infra" 02_cluster_infra.yaml InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="$priv" \
+    Publish="$publish" PublicSubnets="$([ "$publish" = external ] && echo "$pub")"
+  deploy "$id-sec" 03_cluster_security.yaml InfrastructureName="$id" VpcId="$vpc" Publish="$publish" \
+    ExternalApiAllowedCidr="$([ "$publish" = external ] && echo "$test_cidr")"
+}
+verify() { # verify <publish> <egress>
+  $yes || return 0
+  local publish=$1 egress=$2 vpc igw nat lbs names
+  vpc=$(out "$id-vpc" VpcId)
+  igw=$(aws ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$vpc" --query 'length(InternetGateways)')
+  nat=$(aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$vpc" "Name=state,Values=available" --query 'length(NatGateways)')
+  check "internet gateway present" "$([ "$publish" = external ] || [ "$egress" = nat ] && echo 1 || echo 0)" "$igw"
+  check "NAT gateways" "$([ "$egress" = nat ] && echo 2 || echo 0)" "$nat"
+  check "private subnets tagged internal-elb" 2 \
+    "$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=tag-key,Values=kubernetes.io/role/internal-elb" --query 'length(Subnets)')"
+  check "public subnets tagged elb" "$([ "$igw" = 1 ] && echo 2 || echo 0)" \
+    "$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=tag-key,Values=kubernetes.io/role/elb" --query 'length(Subnets)')"
+  check "interface endpoints available" 3 \
+    "$(aws ec2 describe-vpc-endpoints --filters "Name=vpc-id,Values=$vpc" "Name=vpc-endpoint-type,Values=Interface" "Name=vpc-endpoint-state,Values=available" --query 'length(VpcEndpoints)')"
+  names=("$id-int")
+  [ "$publish" = external ] && names+=("$id-ext")
+  # shellcheck disable=SC2016 # JMESPath literals, not shell
+  lbs=$(aws elbv2 describe-load-balancers --names "${names[@]}" \
+    --query 'LoadBalancers[].[LoadBalancerName,Scheme,length(SecurityGroups || `[]`)]' --output text)
+  check "internal NLB internal, no security groups" "$id-int internal 0" "$(echo "$lbs" | awk -v n="$id-int" '$1==n{print $1, $2, $3}')"
+  if [ "$publish" = external ]; then
+    check "external NLB internet-facing, no security groups" "$id-ext internet-facing 0" "$(echo "$lbs" | awk -v n="$id-ext" '$1==n{print $1, $2, $3}')"
+    check "02 outputs ExternalApiTargetGroupArn" yes "$([ "$(out "$id-infra" ExternalApiTargetGroupArn)" != None ] && echo yes || echo no)"
+  fi
+  check "02 Publish output" "$publish" "$(out "$id-infra" Publish)"
+  check "master SG 6443 from ExternalApiAllowedCidr" "$([ "$publish" = external ] && echo 1 || echo 0)" \
+    "$(aws ec2 describe-security-groups --group-ids "$(out "$id-sec" MasterSecurityGroupId)" \
+      --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].IpRanges[] | [?CidrIp=='$test_cidr'])")"
+}
+expect_fail() { # expect_fail <description> <stack> <template> [Key=Value ...]
+  local desc=$1 stack=$2 tpl=$3 params=() kv
+  shift 3
+  for kv in "$@"; do params+=("ParameterKey=${kv%%=*},ParameterValue=${kv#*=}"); done
+  if ! $yes; then run aws cloudformation create-stack --stack-name "$stack" --template-body "file://$c2s/$tpl" --parameters "${params[@]}"; return 0; fi
+  if aws cloudformation create-stack --stack-name "$stack" --template-body "file://$c2s/$tpl" --parameters "${params[@]}" >/dev/null 2>"$here/.err"; then
+    created+=("$stack"); check "$desc" "rejected" "accepted"
+  else
+    if grep -q ValidationError "$here/.err"; then check "$desc" rejected rejected; else check "$desc" rejected "$(cat "$here/.err")"; fi
+  fi
+  rm -f "$here/.err"
+}
+
+case $scenario in
+  internal-isolated) vpc_stack internal none; infra_stacks internal; verify internal none ;;
+  external-isolated) vpc_stack external none; infra_stacks external; verify external none ;;
+  internal-nat) vpc_stack internal nat; infra_stacks internal; verify internal nat ;;
+  negative)
+    vpc_stack internal none
+    vpc="vpc-DRYRUN"; priv="subnet-a"
+    if $yes; then vpc=$(out "$id-vpc" VpcId); priv=$(out "$id-vpc" PrivateSubnetIds); fi
+    expect_fail "02 rejects external without PublicSubnets" "$id-neg-infra" 02_cluster_infra.yaml \
+      InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="${priv//,/\\,}" Publish=external
+    expect_fail "03 rejects external without ExternalApiAllowedCidr" "$id-neg-sec" 03_cluster_security.yaml \
+      InfrastructureName="$id" VpcId="$vpc" Publish=external
+    ;;
+  iam)
+    if $yes && aws iam get-role --role-name openshift4-master-role >/dev/null 2>&1; then
+      echo "openshift4-* roles already exist in this account; not touching them"; trap - EXIT; exit 1
+    fi
+    deploy "$id-iam" iam_roles.yaml IgnitionBucketName="$id-ignition"
+    if $yes; then
+      check "EC2 trust principal uses the partition's URL suffix" "ec2.amazonaws.com" \
+        "$(aws iam get-role --role-name openshift4-master-role --query 'Role.AssumeRolePolicyDocument.Statement[0].Principal.Service' --output text)"
+      # shellcheck disable=SC2016 # JMESPath literals, not shell
+      check "bootstrap S3 resource uses the partition" "arn:$partition:s3:::$id-ignition/*" \
+        "$(aws iam get-role-policy --role-name openshift4-bootstrap-role --policy-name "$(aws iam list-role-policies --role-name openshift4-bootstrap-role --query 'PolicyNames[0]' --output text)" \
+          --query 'PolicyDocument.Statement[?contains(to_string(Action), `s3:GetObject`)].Resource | [0]' --output text)"
+    fi
+    ;;
+  *) echo "unknown scenario $scenario" >&2; exit 2 ;;
+esac
+
+$yes && echo "failures: $fails"
+exit "$fails"

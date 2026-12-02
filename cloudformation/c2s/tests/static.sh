@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Static checks for the c2s templates and the Ansible pieces they depend on. Makes no AWS calls.
+#
+#   cloudformation/c2s/tests/static.sh
+#
+# cfn-lint runs against commercial, GovCloud and ISO region specs, so a resource type or property
+# missing from an ISO region's spec shows up here, before any deployment.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+c2s=$(dirname "$here")
+repo=$(cd "$c2s/../.." && pwd)
+regions=(us-east-1 us-gov-west-1 us-iso-east-1 us-iso-west-1 us-isob-east-1)
+rc=0
+
+echo "== cfn-lint (${regions[*]})"
+cfn-lint --regions "${regions[@]}" -- "$c2s"/*.yaml || rc=1
+
+echo "== yamllint (repo .yamllint)"
+(cd "$repo" && yamllint cloudformation/c2s/*.yaml \
+  playbooks/cloudformation_targets.yaml \
+  playbooks/roles/provision_aws/tasks/cloudformation_targets.yml \
+  playbooks/roles/provision_aws/tasks/load_balancer.yml) || rc=1
+
+echo "== ansible-playbook --syntax-check"
+(cd "$repo/playbooks" && ansible-playbook -i localhost, --syntax-check cloudformation_targets.yaml) || rc=1
+
+echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
+if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
+    | grep -vE ':[0-9]+:\s*#'; then
+  echo "literal partition or service suffix found (use \${AWS::Partition} / \${AWS::URLSuffix})"
+  rc=1
+fi
+
+echo "== no SecurityGroups on load balancers"
+if awk '/Type: AWS::ElasticLoadBalancingV2::LoadBalancer/{lb=1} /^  [A-Za-z0-9]+:$/{lb=0} lb && /SecurityGroups:/{print FILENAME": "FNR; f=1} END{exit f}' "$c2s"/*.yaml; then
+  :
+else
+  echo "an NLB has SecurityGroups; ISO-region NLBs can't take them"
+  rc=1
+fi
+
+exit "$rc"
