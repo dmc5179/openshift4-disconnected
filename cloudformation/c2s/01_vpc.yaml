@@ -264,8 +264,8 @@ Resources:
         Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
-#      - Key: kubernetes.io/role/internal-elb
-#        Value: ""
+      - Key: kubernetes.io/role/internal-elb
+        Value: ""
 
   PrivateRouteTable1:
     Type: "AWS::EC2::RouteTable"
@@ -330,8 +330,8 @@ Resources:
         Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [1, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
-#      - Key: kubernetes.io/role/internal-elb
-#        Value: ""
+      - Key: kubernetes.io/role/internal-elb
+        Value: ""
 
   PrivateRouteTable2:
     Type: "AWS::EC2::RouteTable"
@@ -398,8 +398,8 @@ Resources:
         Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [2, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
-#      - Key: kubernetes.io/role/internal-elb
-#        Value: ""
+      - Key: kubernetes.io/role/internal-elb
+        Value: ""
 
   PrivateRouteTable3:
     Type: "AWS::EC2::RouteTable"
