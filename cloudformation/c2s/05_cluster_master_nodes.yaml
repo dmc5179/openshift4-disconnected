@@ -118,18 +118,6 @@ Parameters:
 #    Description: ARN for NLB IP target registration lambda.
 #    Type: String
 
-  ExternalApiTargetGroupArn:
-    Description: ARN for external API load balancer target group.
-    Type: String
-
-  InternalApiTargetGroupArn:
-    Description: ARN for internal API load balancer target group.
-    Type: String
-
-  InternalServiceTargetGroupArn:
-    Description: ARN for internal service load balancer target group.
-    Type: String
-
   RootVolumeType:
     AllowedValues:
     - "gp3"
@@ -173,14 +161,14 @@ Metadata:
       - Master0Subnet
       - Master1Subnet
       - Master2Subnet
-    - Label:
-        default: "Load Balancer Automation"
-      Parameters:
+#    - Label:
+#        default: "Load Balancer Automation"
+#      Parameters:
 #      - AutoRegisterELB
 #      - RegisterNlbIpTargetsLambdaArn
-      - ExternalApiTargetGroupArn
-      - InternalApiTargetGroupArn
-      - InternalServiceTargetGroupArn
+#      - ExternalApiTargetGroupArn
+#      - InternalApiTargetGroupArn
+#      - InternalServiceTargetGroupArn
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"

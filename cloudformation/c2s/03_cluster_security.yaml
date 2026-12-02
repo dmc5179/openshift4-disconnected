@@ -26,10 +26,6 @@ Parameters:
     Description: The VPC-scoped resources will belong to this VPC.
     Type: AWS::EC2::VPC::Id
 
-  PrivateSubnets:
-    Description: The internal subnets.
-    Type: List<AWS::EC2::Subnet::Id>
-
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -42,7 +38,6 @@ Metadata:
       Parameters:
       - VpcId
       - VpcCidr
-      - PrivateSubnets
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -50,8 +45,6 @@ Metadata:
         default: "VPC ID"
       VpcCidr:
         default: "VPC CIDR"
-      PrivateSubnets:
-        default: "Private Subnets"
 
 Resources:
   MasterSecurityGroup:
