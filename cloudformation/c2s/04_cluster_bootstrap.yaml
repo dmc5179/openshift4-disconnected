@@ -3,11 +3,11 @@ Description: Template for OpenShift Cluster Bootstrap (EC2 Instance, Security Gr
 
 Parameters:
   InfrastructureName:
-    AllowedPattern: ^([a-zA-Z][a-zA-Z0-9\-]{0,26})$
+    AllowedPattern: ^([a-z][a-z0-9\-]{0,26})$
     MaxLength: 27
     MinLength: 1
     ConstraintDescription: >-
-      Infrastructure name must be alphanumeric, start with a letter, and have a maximum of 27 characters.
+      Infrastructure name must be lower-case letters, digits and hyphens, start with a letter, and have a maximum of 27 characters.
     Description: >-
       A short, unique cluster ID used to tag cloud resources and identify items owned or used by the cluster. You should
       use the value generated when creating the manifest files using `openshift-install create manifests`.
