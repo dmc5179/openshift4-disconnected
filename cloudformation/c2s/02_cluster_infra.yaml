@@ -171,6 +171,16 @@ Outputs:
     Description: Full name of the internal API load balancer.
     Value: !GetAtt IntApiElb.LoadBalancerFullName
 
+  InternalApiLoadBalancerDnsName:
+    Description: >-
+      DNS name of the internal API load balancer. Point api.<cluster>.<base_domain> and
+      api-int.<cluster>.<base_domain> at it (CNAME in secret regions, per the UPI docs).
+    Value: !GetAtt IntApiElb.DNSName
+
+  InternalApiLoadBalancerHostedZoneId:
+    Description: Canonical hosted zone ID of the internal API load balancer, for Route 53 alias records.
+    Value: !GetAtt IntApiElb.CanonicalHostedZoneID
+
   InternalApiTargetGroupArn:
     Description: ARN of the internal API target group.
     Value: !Ref InternalApiTargetGroup
