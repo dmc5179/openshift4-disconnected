@@ -26,16 +26,25 @@ subnet_id: 'subnet-'
 # for the internet-facing API load balancer. In an ISO region they face that partition's network.
 public_subnet_ids: []
 
-# CloudFormation path (cloudformation/c2s/): stack names read by cloudformation_targets.yaml
-#cf_stack_infra: '<infra_id>-infra'          # 02_cluster_infra.yaml
-#cf_stack_bootstrap: '<infra_id>-bootstrap'  # 04_cluster_bootstrap.yaml
-#cf_stack_masters: '<infra_id>-masters'      # 05_cluster_master_nodes.yaml
-#cf_targets_bootstrap_state: present         # absent after bootstrap completes
+# CloudFormation path (cloudformation/c2s/): cloudformation_preflight.yaml checks the region and writes
+# every stack's parameter file from these; cloudformation_targets.yaml registers the nodes.
+# Full list with defaults: roles/provision_aws/defaults/main.yml and docs/vars-aws.md.
+infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the generate_ignition rewrite
+#vpc_cidr: 10.0.0.0/16
+#cf_az_count: 3                           # upper bound; lowered to what the region offers
+#cf_egress_mode: none                     # nat or none
+#cf_vpc_endpoint_service_prefix: com.amazonaws
+#cf_create_sts_endpoint: false
+#external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External
+#rhcos_ami_id: 'ami-...'                  # customer-built RHCOS AMI (04-06)
+#cf_bootstrap_ignition_location: 's3://<bucket>/bootstrap.ign'
+#cf_targets_bootstrap_state: present      # absent after bootstrap completes
 
+# Both paths. The preflight checks each type in every AZ used. Bootstrap needs 4 vCPU and 16 GB.
 ec2_instance_type:
-  bootstrap: i3.large
-  master: m4.xlarge
-  worker: m4.xlarge
+  bootstrap: m5.xlarge
+  master: m5.xlarge
+  worker: m5.2xlarge
 
 ec2_volume_size_root:
   bootstrap: 50

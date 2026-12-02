@@ -12,7 +12,6 @@ Parameters:
       A short, unique cluster ID used to tag cloud resources and identify items owned or used by the cluster. You should
       use the value generated when creating the manifest files using `openshift-install create manifests`.
     Type: String
-    Default: "abc123"
 
 #  HostedZoneId:
 #    Description: The Route53 public zone ID to register the targets with, such as Z21IXYZABCZ2A4.

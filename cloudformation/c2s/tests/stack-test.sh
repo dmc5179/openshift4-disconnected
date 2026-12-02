@@ -11,6 +11,7 @@
 #   internal-isolated   Publish=internal, EgressMode=none, EC2/ELB/STS endpoints (the ISO default shape)
 #   external-isolated   Publish=external, EgressMode=none: public subnets + IGW, no NAT, external NLB
 #   internal-nat        Publish=internal, EgressMode=nat
+#   nacl                internal-isolated with CreateNetworkAcl=yes (A22)
 #   negative            Rules: external without PublicSubnets (02) or ExternalApiAllowedCidr (03) must fail
 #   iam                 iam_roles.yaml (fixed openshift4-* names: refuses if they already exist)
 set -euo pipefail
@@ -78,9 +79,10 @@ if $yes; then
   echo "Partition: $partition"
 fi
 
-vpc_stack() { # vpc_stack <publish> <egress>
+vpc_stack() { # vpc_stack <publish> <egress> [nacl yes|no]
   deploy "$id-vpc" 01_vpc.yaml InfrastructureName="$id" Publish="$1" EgressMode="$2" \
-    AvailabilityZoneCount=2 CreateEc2Endpoint=yes CreateElbEndpoint=yes CreateStsEndpoint=yes
+    AvailabilityZoneCount=2 CreateEc2Endpoint=yes CreateElbEndpoint=yes CreateStsEndpoint=yes \
+    CreateNetworkAcl="${3:-no}"
 }
 infra_stacks() { # infra_stacks <publish>
   local publish=$1 vpc priv pub
@@ -141,6 +143,15 @@ case $scenario in
   internal-isolated) vpc_stack internal none; infra_stacks internal; verify internal none ;;
   external-isolated) vpc_stack external none; infra_stacks external; verify external none ;;
   internal-nat) vpc_stack internal nat; infra_stacks internal; verify internal nat ;;
+  nacl)
+    vpc_stack internal none yes; infra_stacks internal; verify internal none
+    if $yes; then
+      vpc=$(out "$id-vpc" VpcId)
+      check "every subnet uses the stack's network ACL" 2 \
+        "$(aws ec2 describe-network-acls --filters "Name=vpc-id,Values=$vpc" "Name=tag:Name,Values=$id-nacl" \
+          --query 'length(NetworkAcls[0].Associations)')"
+    fi
+    ;;
   negative)
     vpc_stack internal none
     vpc="vpc-DRYRUN"; priv="subnet-a"

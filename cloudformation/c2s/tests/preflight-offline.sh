@@ -1,0 +1,109 @@
+#!/usr/bin/env bash
+# Offline test of playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml and
+# cloudformation_params.yml. The tasks that call AWS (tag aws_api) are skipped and their results
+# supplied as fake data, so this checks the logic only: AZ count, endpoint and instance type
+# checks, and the parameter files. No AWS calls.
+#
+#   cloudformation/c2s/tests/preflight-offline.sh
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+fails=0
+export ANSIBLE_STDOUT_CALLBACK=default ANSIBLE_ROLES_PATH="$repo/playbooks/roles" ANSIBLE_NOCOLOR=1
+
+mkdir -p "$work/ign"
+printf '%s' '{"ignition":{"security":{"tls":{"certificateAuthorities":[{"source":"data:text/plain;charset=utf-8;base64,VEVTVENB"}]}},"version":"3.2.0"}}' \
+  > "$work/ign/master.ign"
+
+cat > "$work/play.yml" <<EOF
+- hosts: localhost
+  gather_facts: false
+  tasks:
+    - ansible.builtin.import_role: {name: provision_aws, tasks_from: cloudformation_preflight}
+    - ansible.builtin.import_role: {name: provision_aws, tasks_from: cloudformation_params}
+EOF
+
+azs() { # azs a b c -> fake aws_az_info result for us-east-1
+  local z out=""
+  for z in "$@"; do out+="{\"zone_name\":\"us-east-1$z\"},"; done
+  echo "{\"availability_zones\":[${out%,}]}"
+}
+offers() { # offers "type@zone ..." -> fake describe-instance-type-offerings stdout
+  local o out=""
+  for o in $1; do out+="[\\\"${o%@*}\\\",\\\"${o#*@}\\\"],"; done
+  echo "{\"stdout\":\"[${out%,}]\"}"
+}
+all_offers() { # every type in every listed zone
+  local z t out=""
+  for z in "$@"; do for t in m5.xlarge m5.2xlarge; do out+="$t@us-east-1$z "; done; done
+  echo "$out"
+}
+stacks='{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":{"VpcId":"vpc-1","PrivateSubnetIds":"subnet-a,subnet-b,subnet-c","PublicSubnetIds":"subnet-d,subnet-e,subnet-f"}}}},{"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}}]}'
+nostacks='{"results":[{"cloudformation":{}},{"cloudformation":{}}]}'
+vpce='{"service_names":["com.amazonaws.us-east-1.s3","com.amazonaws.us-east-1.ec2","com.amazonaws.us-east-1.elasticloadbalancing"]}'
+
+run() { # run <name> <expect ok|fail> <extra-vars json>
+  local name=$1 expect=$2 vars=$3 out rc
+  rm -rf "$work/params"
+  out=$(ansible-playbook -i localhost, -c local "$work/play.yml" --skip-tags aws_api -e "$vars" 2>&1)
+  rc=$?
+  if { [ "$expect" = ok ] && [ $rc -eq 0 ]; } || { [ "$expect" = fail ] && [ $rc -ne 0 ]; }; then
+    echo "PASS $name"
+    if [ "$expect" = fail ]; then # it must fail at the expected task, not for some other reason
+      check "failed at '$4'" "$4" "$(grep -oE 'TASK \[provision_aws : [^]]*\]' <<<"$out" | tail -1 | sed -E 's/^TASK \[provision_aws : (.*)\]$/\1/')"
+    fi
+  else
+    echo "FAIL $name (rc=$rc)"; echo "$out" | grep -E 'FAILED|fatal|msg' | head -5; fails=$((fails + 1))
+  fi
+  last_out=$out
+}
+param() { # param <file> <key> -> value
+  jq -r --arg k "$2" '.[] | select(.ParameterKey == $k) | .ParameterValue' "$work/params/$1.json"
+}
+check() { # check <description> <expected> <actual>
+  if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: expected '$2', got '$3'"; fails=$((fails + 1)); fi
+}
+base() { # base <az json> <offers json> <stacks json> [extra key:value json pairs]
+  echo "{\"infrastructure_id\":\"t1\",\"aws_region\":\"us-east-1\",\"ocp_cluster_name\":\"c\",\"ocp_base_domain\":\"example.com\",
+    \"ocp_cluster_publish\":\"External\",\"external_api_allowed_cidr\":\"203.0.113.0/24\",\"worker_count\":3,
+    \"ignition_configs\":\"$work/ign\",\"cf_params_dir\":\"$work/params\",\"cf_template_dir\":\"/t\",
+    \"rhcos_ami_id\":\"ami-0123456789abcdef0\",\"cf_bootstrap_ignition_location\":\"s3://b/bootstrap.ign\",
+    \"cf_az_info\":$1,\"cf_offerings\":$2,\"cf_existing\":$3,\"cf_vpce_info\":$vpce${4:+,$4}}"
+}
+
+run "external, 4 AZs, all stacks present" ok "$(base "$(azs b a c d)" "$(offers "$(all_offers a b c)")" "$stacks")"
+check "01 AvailabilityZoneCount capped at 3" 3 "$(param t1-vpc AvailabilityZoneCount)"
+check "01 Publish lower case" external "$(param t1-vpc Publish)"
+check "02 PublicSubnets set for external" subnet-d,subnet-e,subnet-f "$(param t1-infra PublicSubnets)"
+check "03 ExternalApiAllowedCidr" 203.0.113.0/24 "$(param t1-security ExternalApiAllowedCidr)"
+check "04 CertificateAuthorities from master.ign" "data:text/plain;charset=utf-8;base64,VEVTVENB" "$(param t1-bootstrap CertificateAuthorities)"
+check "05 Master2Subnet" subnet-c "$(param t1-masters Master2Subnet)"
+check "05 IgnitionLocation" https://api-int.c.example.com:22623/config/master "$(param t1-masters IgnitionLocation)"
+check "06 one file per worker (3)" 3 "$(find "$work/params" -name 't1-worker-*.json' | wc -l)"
+check "06 worker-2 subnet" subnet-c "$(param t1-worker-2 Subnet)"
+check "same InfrastructureName in every file" t1 "$(jq -r '.[] | select(.ParameterKey == "InfrastructureName") | .ParameterValue' "$work"/params/*.json | sort -u)"
+
+run "internal, region with 2 AZs" ok "$(base "$(azs a b)" "$(offers "$(all_offers a b)")" \
+  '{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":{"VpcId":"vpc-1","PrivateSubnetIds":"subnet-a,subnet-b"}}}},{"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}}]}' \
+  '"ocp_cluster_publish":"Internal"')"
+check "01 AvailabilityZoneCount lowered to 2" 2 "$(param t1-vpc AvailabilityZoneCount)"
+check "02 PublicSubnets empty for internal" "" "$(param t1-infra PublicSubnets)"
+check "05 Master2Subnet wraps to the first subnet" subnet-a "$(param t1-masters Master2Subnet)"
+
+run "no stacks yet: only 01 written" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$nostacks")"
+check "only the 01 file" t1-vpc.json "$(find "$work/params" -type f -printf '%f ' | sed 's/ $//')"
+
+run "missing elasticloadbalancing endpoint service fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"cf_vpce_info":{"service_names":["com.amazonaws.us-east-1.s3","com.amazonaws.us-east-1.ec2"]}')" "Fail on endpoint services the region doesn't offer"
+run "wrong endpoint prefix fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"cf_vpc_endpoint_service_prefix":"gov.example"')" "Fail on endpoint services the region doesn't offer"
+check "error names the S3 services the region has" yes "$(grep -q 'com.amazonaws.us-east-1.s3' <<<"$last_out" && echo yes || echo no)"
+run "instance type missing in one AZ fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b) m5.xlarge@us-east-1c")" "$stacks")" "Fail on instance types missing from an AZ"
+run "worker_count 1 fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"worker_count":1')" "Check the cluster variables"
+run "external without external_api_allowed_cidr fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"external_api_allowed_cidr":""')" "Check the cluster variables"
+run "upper-case infrastructure_id fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"infrastructure_id":"T1"')" "Check the cluster variables"
+
+echo "failures: $fails"
+exit "$fails"

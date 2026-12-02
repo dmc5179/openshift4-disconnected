@@ -1,0 +1,116 @@
+---
+# Read-only checks of the target region before any c2s CloudFormation stack is created. The logic
+# queries the region instead of assuming values, so the same checks work in commercial, GovCloud and
+# every ISO region; only the answers differ.
+#
+#   B7  availability zones: how many the region offers; AvailabilityZoneCount is lowered to that.
+#   B8  VPC endpoint services: <prefix>.<region>.<service> must exist for every endpoint 01 creates.
+#   B6  instance types: each one must be offered in every AZ the stacks use.
+#   A23 at least two compute machines.
+#
+# Sets cf_azs and cf_az_count_effective for cloudformation_params.yml. Makes no changes.
+
+- name: Check the cluster variables
+  ansible.builtin.assert:
+    that:
+      - infrastructure_id is defined
+      - infrastructure_id is match('^[a-z][a-z0-9-]{0,26}$')
+      - ocp_cluster_publish in ['Internal', 'External']
+      - ocp_cluster_publish == 'Internal' or (external_api_allowed_cidr | length > 0)
+      - cf_egress_mode in ['nat', 'none']
+      - (cf_az_count | int) in [1, 2, 3]
+      - (worker_count | int) >= 2
+    fail_msg: >-
+      Needs: infrastructure_id (lower case, letters, digits and hyphens, at most 27 characters);
+      ocp_cluster_publish Internal or External, with external_api_allowed_cidr for External;
+      cf_egress_mode nat or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
+      require two compute machines during installation).
+
+# B7. zone-type keeps out Local Zones and Wavelength Zones; the installer filters the same way.
+- name: Read the region's availability zones
+  amazon.aws.aws_az_info:
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+    filters:
+      zone-type: availability-zone
+      state: available
+  register: cf_az_info
+  tags: [aws_api]
+
+# 01 takes the first AvailabilityZoneCount entries of Fn::GetAZs, which lists AZs in name order.
+- name: Choose the availability zones
+  ansible.builtin.set_fact:
+    cf_azs: "{{ (cf_az_info.availability_zones | map(attribute='zone_name') | sort)[:([cf_az_count | int, cf_az_info.availability_zones | length] | min)] }}"
+    cf_az_count_effective: "{{ [cf_az_count | int, cf_az_info.availability_zones | length] | min }}"
+
+- name: Fail when the region reports no availability zones
+  ansible.builtin.fail:
+    msg: "{{ aws_region }} returned no availability zones of type availability-zone."
+  when: cf_azs | length == 0
+
+- name: Report a lower AZ count
+  ansible.builtin.debug:
+    msg: >-
+      {{ aws_region }} has {{ cf_az_info.availability_zones | length }} availability zone(s);
+      using AvailabilityZoneCount={{ cf_az_count_effective }} instead of {{ cf_az_count }}.
+  when: (cf_az_count_effective | int) < (cf_az_count | int)
+
+# B8.
+- name: Read the region's VPC endpoint services
+  amazon.aws.ec2_vpc_endpoint_service_info:
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_vpce_info
+  tags: [aws_api]
+
+- name: List the endpoint services 01 will create
+  ansible.builtin.set_fact:
+    cf_endpoint_services: >-
+      {{ (['s3']
+          + (['ec2'] if cf_create_ec2_endpoint | bool else [])
+          + (['elasticloadbalancing'] if cf_create_elb_endpoint | bool else [])
+          + (['sts'] if cf_create_sts_endpoint | bool else []))
+         | map('regex_replace', '^', cf_vpc_endpoint_service_prefix ~ '.' ~ aws_region ~ '.') | list }}
+
+- name: Fail on endpoint services the region doesn't offer
+  ansible.builtin.fail:
+    msg: >-
+      {{ aws_region }} doesn't offer {{ cf_endpoint_services | difference(cf_vpce_info.service_names) | join(', ') }}.
+      S3 service names the region does offer: {{ cf_vpce_info.service_names | select('search', '\.' ~ aws_region ~ '\.s3$') | list }}
+      (if the prefix differs, set cf_vpc_endpoint_service_prefix). To skip an endpoint the VPC already
+      has, set cf_create_ec2_endpoint / cf_create_elb_endpoint / cf_create_sts_endpoint to false.
+  when: cf_endpoint_services | difference(cf_vpce_info.service_names) | length > 0
+
+# B6. No amazon.aws module reads instance type offerings, so this uses the aws CLI.
+- name: Read which AZs offer the instance types
+  ansible.builtin.command:
+    argv: >-
+      {{ ['aws', 'ec2', 'describe-instance-type-offerings', '--region', aws_region,
+          '--location-type', 'availability-zone',
+          '--filters', 'Name=instance-type,Values=' ~ (ec2_instance_type.values() | unique | join(',')),
+          'Name=location,Values=' ~ (cf_azs | join(',')),
+          '--query', 'InstanceTypeOfferings[].[InstanceType,Location]', '--output', 'json']
+         + ([] if aws_ssl_enabled | default(true) | bool else ['--no-verify-ssl']) }}
+  register: cf_offerings
+  tags: [aws_api]
+  changed_when: false
+  when: cf_check_instance_types | bool
+
+- name: Fail on instance types missing from an AZ
+  vars:
+    offered: "{{ cf_offerings.stdout | from_json | map('join', '@') | list }}"
+    wanted: "{{ ec2_instance_type.values() | unique | product(cf_azs) | map('join', '@') | list }}"
+  ansible.builtin.fail:
+    msg: >-
+      Not offered (type@zone): {{ wanted | difference(offered) | join(', ') }}. Change ec2_instance_type,
+      or lower cf_az_count to leave out that zone.
+  when:
+    - cf_check_instance_types | bool
+    - wanted | difference(offered) | length > 0
+
+- name: Preflight result
+  ansible.builtin.debug:
+    msg:
+      - "Region {{ aws_region }}: AZs {{ cf_azs | join(', ') }} (AvailabilityZoneCount={{ cf_az_count_effective }})"
+      - "Endpoint services present: {{ cf_endpoint_services | join(', ') }}"
+      - "Instance types {{ 'offered in every AZ: ' ~ (ec2_instance_type.values() | unique | join(', ')) if cf_check_instance_types | bool else 'not checked' }}"

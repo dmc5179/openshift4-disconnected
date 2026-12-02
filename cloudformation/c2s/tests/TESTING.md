@@ -9,7 +9,7 @@ Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not 
 
 | Level | What | Where | Tool |
 |---|---|---|---|
-| L0 | cfn-lint against commercial, GovCloud and ISO region specs; yamllint; Ansible syntax; no literal partitions or suffixes; no security groups on NLBs | Local, no AWS calls | `tests/static.sh` |
+| L0 | cfn-lint against commercial, GovCloud and ISO region specs; yamllint; Ansible syntax; no literal partitions or suffixes; no security groups on NLBs; preflight and parameter-file logic with fake AWS answers | Local, no AWS calls | `tests/static.sh` (runs `tests/preflight-offline.sh`) |
 | L1 | Create 01–03 (and `iam_roles.yaml`) with no instances, check what AWS built, delete | Commercial, then GovCloud | `tests/stack-test.sh <scenario> --region <r> --yes` |
 | L2 | Full UPI install with the templates and playbooks: internal and external | Commercial (GovCloud if possible) | Run book below |
 | L3 | What only an ISO region can show | ISO regions | Not here; see "ISO only" |
@@ -46,6 +46,13 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T18 | `install_aws.yaml` path: external API NLB internet-facing in `public_subnet_ids` (P4) | `provision_aws` | L2 | blocked: `create_nodes.yml` uses `amazon.aws.ec2`, removed from current amazon.aws (see remaining changes) | | no |
 | T19 | Ignition trusts the endpoint's CA from `CertificateAuthorities`. Commercial stand-in: serve `bootstrap.ign` over HTTPS from a host in the VPC with a private CA, pass that CA, use an `https://` `IgnitionLocation` | 04 | L2 | ✓ (mechanism) | | **yes**: which CA ISO S3 presents and whether the AMI already trusts it (B5, B10) |
 | T20 | Disconnected behaviour: `EgressMode=none` + mirror registry + endpoints, nothing reaches the commercial internet | 01, `generate_ignition` (mirror, `additionalTrustBundle`) | L2 | ✓ | ✓ | ISO endpoint names in install-config (`serviceEndpoints`) |
+| T21 | Preflight logic: AZ cap/lowering, endpoint and instance type failures, one parameter file per stack and per worker, the same `InfrastructureName` everywhere (B6, B7, B8, C1, A23) | `cloudformation_preflight.yaml` | L0 `preflight-offline.sh` | — | — | no (done locally, passes) |
+| T22 | Preflight against a real region, read-only: a 3-AZ region gives 3; a region where the account sees 2 AZs (often `us-west-1`) gives 2 and 01 then creates 2 private subnets in the same AZs the preflight chose (checks the `Fn::GetAZs` name-order assumption) (B7) | `cloudformation_preflight.yaml`, 01 | L1 | ✓ | ✓ | AZ counts of ISO regions |
+| T23 | Endpoint check against real `describe-vpc-endpoint-services`: passes with `com.amazonaws`; a wrong `cf_vpc_endpoint_service_prefix` fails before any stack exists and names the region's real S3 service (B8) | `cloudformation_preflight.yaml` | L1 | ✓ | ✓ | **yes** for the ISO prefix and service list |
+| T24 | Instance type check against real offerings: default types pass; a type the region lacks (for example a new family in GovCloud) fails naming type@zone (B6) | `cloudformation_preflight.yaml` | L1 | ✓ | ✓ | ISO instance families |
+| T25 | Stacks created from the generated parameter files (`--parameters file://…`) for 01–06, `worker_count` 06 stacks (C1, A23) | preflight, 01–06 | L2 | ✓ | | no |
+| T26 | `CreateNetworkAcl=yes`: every subnet uses the stack's ACL; the cluster still installs (A22) | 01 | L1 `nacl`, L2 | ✓ | | no |
+| T27 | Machine API manifests removed: after install, `oc get machines,machinesets,controlplanemachinesets -n openshift-machine-api` lists none (worker MachineSets only with `keep_worker_machinesets`) (C7) | `generate_ignition` | L2 | ✓ | | no |
 
 ## L2 run book (commercial)
 
@@ -62,10 +69,10 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | Item | Why it can't be tested elsewhere | Related |
 |---|---|---|
 | `ec2.<URLSuffix>` principal with ISO suffixes | Only ISO partitions have those suffixes | B1 |
-| Endpoint service prefix and which endpoint services exist | Only listed in the ISO region | B2, B8 |
+| Endpoint service prefix and which endpoint services exist | Only listed in the ISO region; the preflight (T23) checks it before any stack is created | B2, B8 |
 | Region CA on S3/EC2 endpoints; whether the custom AMI trusts it | ISO-only PKI | B5, B10 |
 | Customer-built RHCOS AMI | Red Hat publishes none for ISO | A6 |
-| Instance families, gp3, AZ count per region | Region-specific | B6, B7 |
+| Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | B6, B7 |
 | NLBs reject security groups | Verified in `us-iso-east-1`; other ISO regions assumed | P1 |
 | What "external" reaches (the partition's network) and its public DNS | Partition network | P5 |
 | ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | B9, C8 |

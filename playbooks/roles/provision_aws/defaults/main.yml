@@ -5,7 +5,7 @@
 ami_id: 'ami-00d4375c5625a0988'
 bootstrap_instance_type: 'i3.large'
 ssh_key_name: 'Combine'
-subnet: 'subnet-092a00c216e3afdad' 
+subnet: 'subnet-092a00c216e3afdad'
 security_group_ids: 'sg-0b6c28f41aac7ce72'
 tag_specs: 'ResourceType=string,Tags=[{Key=Name,Value=caas-bootstrap}]'
 #ip_addr: '<PRIVATE_IP>'
@@ -18,3 +18,41 @@ aws_openshift_hosts:
     sec_grp_ids: ''
     tag_specs: ''
     ip: ''
+
+# Instance types for both paths: install_aws.yaml (create_nodes.yml) and the CloudFormation stacks
+# (cloudformation_preflight.yaml checks each is offered in every AZ used). Bootstrap needs at least
+# 4 vCPU and 16 GB.
+ec2_instance_type:
+  bootstrap: m5.xlarge
+  master: m5.xlarge
+  worker: m5.2xlarge
+
+# ---- CloudFormation path (cloudformation/c2s/) ----
+# infrastructure_id (required, no default) is the single source of the infra ID: every stack's
+# InfrastructureName and the generate_ignition rewrite of the random ID use it.
+cf_template_dir: "{{ playbook_dir }}/../cloudformation/c2s"
+cf_params_dir: "{{ lookup('env', 'HOME') }}/cf-params/{{ infrastructure_id }}"
+cf_stack_vpc: "{{ infrastructure_id }}-vpc"
+cf_stack_infra: "{{ infrastructure_id }}-infra"
+cf_stack_security: "{{ infrastructure_id }}-security"
+cf_stack_bootstrap: "{{ infrastructure_id }}-bootstrap"
+cf_stack_masters: "{{ infrastructure_id }}-masters"
+cf_stack_worker_prefix: "{{ infrastructure_id }}-worker"
+vpc_cidr: 10.0.0.0/16
+cf_az_count: 3                       # upper bound; the preflight lowers it to what the region has
+cf_egress_mode: none                 # nat or none (01 EgressMode)
+cf_vpc_endpoint_service_prefix: com.amazonaws
+cf_create_ec2_endpoint: true
+cf_create_elb_endpoint: true
+cf_create_sts_endpoint: false
+external_api_allowed_cidr: ''        # required when ocp_cluster_publish is External
+cf_create_network_acl: false         # 01 CreateNetworkAcl
+cf_check_instance_types: true        # needs the aws CLI on the host running the playbook
+cf_root_volume_type: gp3
+cf_metadata_http_tokens: optional    # or required (IMDSv2)
+rhcos_ami_id: ''                     # customer-built RHCOS AMI in this region (04-06)
+cf_bootstrap_ignition_location: ''   # s3://<bucket>/bootstrap.ign (04)
+cf_instance_profiles:
+  bootstrap: openshift4-bootstrap-profile
+  master: openshift4-master-profile
+  worker: openshift4-worker-profile

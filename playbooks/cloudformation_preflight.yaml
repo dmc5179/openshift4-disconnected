@@ -1,0 +1,27 @@
+---
+# Check the target region and write the parameter file for each c2s CloudFormation stack
+# (cloudformation/c2s/), all from the Ansible variables. Read-only against AWS; writes files under
+# cf_params_dir. Run it before 01, again after 01 (for 02 and 03), and again after the ignition
+# configs exist (for 04-06).
+#
+#   ansible-playbook cloudformation_preflight.yaml
+#   ansible-playbook cloudformation_preflight.yaml --tags preflight   # checks only
+- hosts: helper_node
+  gather_facts: false
+  become: false
+  tasks:
+
+    - name: AWS | Check the region (AZs, endpoint services, instance types)
+      ansible.builtin.import_role:
+        name: provision_aws
+        tasks_from: cloudformation_preflight
+      tags:
+        - preflight
+        - cloudformation_params
+
+    - name: AWS | Write the CloudFormation parameter files
+      ansible.builtin.import_role:
+        name: provision_aws
+        tasks_from: cloudformation_params
+      tags:
+        - cloudformation_params

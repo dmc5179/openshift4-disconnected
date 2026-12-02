@@ -33,21 +33,35 @@ groups keeps the client's IP, so access is controlled by the node security group
 The infra ID is fixed (the same `InfrastructureName` in every stack and in Ansible
 `infrastructure_id`), so 01–03 can be created days before the ignition configs.
 
+Parameter files come from `playbooks/cloudformation_preflight.yaml`. It checks the region first
+(read-only: AZ count, VPC endpoint services, instance type offerings in every AZ used), then writes
+`<cf_params_dir>/<stack>.json` for every stack whose inputs exist. Run it again after each stage.
+Create a stack with:
+
+```bash
+aws cloudformation create-stack --stack-name <stack> --template-body file://<template> \
+  --parameters file://<cf_params_dir>/<stack>.json [--capabilities CAPABILITY_NAMED_IAM]
+```
+
 1. `iam_roles.yaml` (once per account; roles are shared across clusters).
-2. `01_vpc.yaml` → outputs `VpcId`, `PrivateSubnetIds`, `PublicSubnetIds` (when created).
-3. `02_cluster_infra.yaml` with `PrivateSubnets`, and `PublicSubnets` for External. Request DNS now:
+2. `ansible-playbook cloudformation_preflight.yaml` → `<id>-vpc.json`. Create `01_vpc.yaml`.
+3. Run the preflight again → `<id>-infra.json`, `<id>-security.json`. Create `02_cluster_infra.yaml`
+   and `03_cluster_security.yaml`. Request DNS now:
    - `api-int` → `InternalApiLoadBalancerDnsName` (private zone);
    - `api` → `InternalApiLoadBalancerDnsName` for Internal, `ExternalApiLoadBalancerDnsName` (the
      partition's public zone, or the DNS that serves that network) for External.
-4. `03_cluster_security.yaml` with the same `Publish`, and `ExternalApiAllowedCidr` for External.
-5. When DNS works: Ansible `generate_ignition.yaml` (manifests, infra ID rewrite, ignition configs),
-   then within 12 hours:
-6. `04_cluster_bootstrap.yaml`, `05_cluster_master_nodes.yaml`.
-7. `ansible-playbook cloudformation_targets.yaml -e cf_stack_infra=… -e cf_stack_bootstrap=… -e cf_stack_masters=…`
-   (checks 02's `Publish` against `ocp_cluster_publish`, then registers the nodes). Without Ansible:
+4. When DNS works: Ansible `generate_ignition.yaml` (manifests, machine manifest removal, infra ID
+   rewrite, ignition configs). Upload `bootstrap.ign` to `cf_bootstrap_ignition_location`. Then,
+   within 12 hours:
+5. Run the preflight again → `<id>-bootstrap.json`, `<id>-masters.json`, `<id>-worker-0.json` …
+   (one per `worker_count`, at least 2). Create `04_cluster_bootstrap.yaml` and
+   `05_cluster_master_nodes.yaml`.
+6. `ansible-playbook cloudformation_targets.yaml` (checks 02's `Publish` against
+   `ocp_cluster_publish`, then registers the nodes). Without Ansible:
    `aws elbv2 register-targets --target-group-arn <arn> --targets Id=<instance>,Port=<6443|22623>`
    for each target group and node.
-8. `06_cluster_worker_node.yaml`, at least twice (the docs require two compute machines).
-9. After `openshift-install wait-for bootstrap-complete`: rerun step 7 with
+7. `06_cluster_worker_node.yaml` once per worker parameter file (the docs require at least two
+   compute machines during installation).
+8. After `openshift-install wait-for bootstrap-complete`: rerun step 6 with
    `-e cf_targets_bootstrap_state=absent`, then delete the 04 stack.
-10. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`).
+9. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`).

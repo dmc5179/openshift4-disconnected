@@ -7,7 +7,8 @@
 # Also checks that the 02 stack was created with the same publish mode as install-config.yaml
 # (ocp_cluster_publish), so the load balancers, the install-config and the IngressController scope agree.
 #
-# Variables: cf_stack_infra (02), cf_stack_bootstrap (04), cf_stack_masters (05), aws_region,
+# Variables: cf_stack_infra (02), cf_stack_bootstrap (04), cf_stack_masters (05) (defaults from
+# infrastructure_id), aws_region,
 # ocp_cluster_publish, cf_targets_bootstrap_state (present, or absent once bootstrap is complete).
 
 - name: Check ocp_cluster_publish

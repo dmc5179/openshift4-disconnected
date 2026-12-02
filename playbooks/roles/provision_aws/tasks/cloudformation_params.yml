@@ -1,0 +1,168 @@
+---
+# Render one parameter file per c2s stack (aws cloudformation create-stack --parameters file://...)
+# from the Ansible variables, so InfrastructureName, Publish and the rest have one source (C1).
+# CloudFormation rejects parameters a template doesn't declare, so one shared file can't be passed
+# to every stack; this writes each stack's own file instead.
+#
+# Values that come from earlier stacks (VPC, subnets, security groups) are read from those stacks'
+# outputs, so run this again after each stage: 01 first, then 02 and 03, then 04-06 once the
+# ignition configs exist. Files whose inputs aren't available yet are listed as pending.
+# Needs cf_azs and cf_az_count_effective from cloudformation_preflight.yml.
+
+- name: Create the parameter directory
+  ansible.builtin.file:
+    path: '{{ cf_params_dir }}'
+    state: directory
+    mode: '0700'
+
+- name: Read the outputs of the stacks that exist so far
+  amazon.aws.cloudformation_info:
+    stack_name: '{{ item }}'
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  loop:
+    - '{{ cf_stack_vpc }}'
+    - '{{ cf_stack_security }}'
+  register: cf_existing
+  tags: [aws_api]
+
+- name: Read the ignition root CA (04-06 CertificateAuthorities)
+  ansible.builtin.slurp:
+    path: '{{ ignition_configs }}/master.ign'
+  register: cf_master_ign
+  failed_when: false
+
+- name: Collect the inputs
+  ansible.builtin.set_fact:
+    cf_vpc: "{{ (cf_existing.results[0].cloudformation[cf_stack_vpc] | default({})).stack_outputs | default({}) }}"
+    cf_sec: "{{ (cf_existing.results[1].cloudformation[cf_stack_security] | default({})).stack_outputs | default({}) }}"
+    cf_ca: >-
+      {{ ((cf_master_ign.content | b64decode | from_json).ignition.security.tls.certificateAuthorities[0].source)
+         if cf_master_ign.content is defined else '' }}
+    cf_publish: "{{ ocp_cluster_publish | lower }}"
+    cf_cluster_domain: "{{ ocp_cluster_name }}.{{ ocp_base_domain }}"
+
+- name: Collect the subnets
+  ansible.builtin.set_fact:
+    cf_private: "{{ cf_vpc.PrivateSubnetIds.split(',') if cf_vpc.PrivateSubnetIds is defined else [] }}"
+    cf_public: "{{ cf_vpc.PublicSubnetIds.split(',') if cf_vpc.PublicSubnetIds is defined else [] }}"
+
+- name: Decide which parameter files can be written
+  ansible.builtin.set_fact:
+    cf_common: {InfrastructureName: '{{ infrastructure_id }}'}
+    cf_vpc_ready: "{{ 'yes' if cf_private | length > 0 else 'no' }}"
+    cf_nodes_ready: >-
+      {{ 'yes' if (cf_private | length > 0 and cf_sec | length > 0 and cf_ca | length > 0
+                   and rhcos_ami_id | length > 0) else 'no' }}
+
+- name: Build the parameter sets for 01-05
+  vars:
+    common: '{{ cf_common }}'
+    stacks:
+      - name: '{{ cf_stack_vpc }}'
+        template: 01_vpc.yaml
+        ready: 'yes'
+        pending: ''
+        params: "{{ common | combine({
+          'VpcCidr': vpc_cidr,
+          'AvailabilityZoneCount': cf_az_count_effective,
+          'Publish': cf_publish,
+          'EgressMode': cf_egress_mode,
+          'CreateEc2Endpoint': 'yes' if cf_create_ec2_endpoint | bool else 'no',
+          'CreateElbEndpoint': 'yes' if cf_create_elb_endpoint | bool else 'no',
+          'CreateStsEndpoint': 'yes' if cf_create_sts_endpoint | bool else 'no',
+          'VpcEndpointServicePrefix': cf_vpc_endpoint_service_prefix,
+          'CreateNetworkAcl': 'yes' if cf_create_network_acl | bool else 'no'}) }}"
+      - name: '{{ cf_stack_infra }}'
+        template: 02_cluster_infra.yaml
+        ready: '{{ cf_vpc_ready }}'
+        pending: 'needs stack {{ cf_stack_vpc }}'
+        params: "{{ common | combine({
+          'VpcId': cf_vpc.VpcId | default(''),
+          'PrivateSubnets': cf_private | join(','),
+          'PublicSubnets': cf_public | join(',') if cf_publish == 'external' else '',
+          'Publish': cf_publish}) }}"
+      - name: '{{ cf_stack_security }}'
+        template: 03_cluster_security.yaml
+        ready: '{{ cf_vpc_ready }}'
+        pending: 'needs stack {{ cf_stack_vpc }}'
+        params: "{{ common | combine({
+          'VpcCidr': vpc_cidr,
+          'VpcId': cf_vpc.VpcId | default(''),
+          'Publish': cf_publish,
+          'ExternalApiAllowedCidr': external_api_allowed_cidr if cf_publish == 'external' else ''}) }}"
+      - name: '{{ cf_stack_bootstrap }}'
+        template: 04_cluster_bootstrap.yaml
+        ready: "{{ 'yes' if cf_nodes_ready == 'yes' and cf_bootstrap_ignition_location | length > 0 else 'no' }}"
+        pending: 'needs stacks {{ cf_stack_vpc }} and {{ cf_stack_security }}, {{ ignition_configs }}/master.ign, rhcos_ami_id and cf_bootstrap_ignition_location'
+        params: "{{ common | combine({
+          'RhcosAmi': rhcos_ami_id,
+          'BootstrapInstanceType': ec2_instance_type.bootstrap,
+          'BootstrapInstanceProfileName': cf_instance_profiles.bootstrap,
+          'AllowedBootstrapSshCidr': vpc_cidr,
+          'BootstrapSubnet': cf_private[0] | default(''),
+          'MasterSecurityGroupId': cf_sec.MasterSecurityGroupId | default(''),
+          'VpcId': cf_vpc.VpcId | default(''),
+          'IgnitionLocation': cf_bootstrap_ignition_location,
+          'CertificateAuthorities': cf_ca,
+          'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
+      - name: '{{ cf_stack_masters }}'
+        template: 05_cluster_master_nodes.yaml
+        ready: '{{ cf_nodes_ready }}'
+        pending: 'needs stacks {{ cf_stack_vpc }} and {{ cf_stack_security }}, {{ ignition_configs }}/master.ign and rhcos_ami_id'
+        params: "{{ common | combine({
+          'RhcosAmi': rhcos_ami_id,
+          'Master0Subnet': cf_private[0 % ([cf_private | length, 1] | max)] | default(''),
+          'Master1Subnet': cf_private[1 % ([cf_private | length, 1] | max)] | default(''),
+          'Master2Subnet': cf_private[2 % ([cf_private | length, 1] | max)] | default(''),
+          'MasterSecurityGroupId': cf_sec.MasterSecurityGroupId | default(''),
+          'IgnitionLocation': 'https://api-int.' ~ cf_cluster_domain ~ ':22623/config/master',
+          'CertificateAuthorities': cf_ca,
+          'MasterInstanceProfileName': cf_instance_profiles.master,
+          'MasterInstanceType': ec2_instance_type.master,
+          'RootVolumeType': cf_root_volume_type,
+          'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
+  ansible.builtin.set_fact:
+    cf_param_sets: "{{ stacks }}"
+
+# A23: one 06 stack per compute machine, at least two, spread over the private subnets.
+- name: Add a parameter set per compute machine (06)
+  ansible.builtin.set_fact:
+    cf_param_sets: >-
+      {{ cf_param_sets + [{
+          'name': cf_stack_worker_prefix ~ '-' ~ item,
+          'template': '06_cluster_worker_node.yaml',
+          'ready': cf_nodes_ready,
+          'pending': 'needs stacks ' ~ cf_stack_vpc ~ ' and ' ~ cf_stack_security ~ ', '
+                     ~ ignition_configs ~ '/master.ign and rhcos_ami_id',
+          'params': cf_common | combine({
+            'RhcosAmi': rhcos_ami_id,
+            'Subnet': cf_private[item % ([cf_private | length, 1] | max)] | default(''),
+            'WorkerSecurityGroupId': cf_sec.WorkerSecurityGroupId | default(''),
+            'IgnitionLocation': 'https://api-int.' ~ cf_cluster_domain ~ ':22623/config/worker',
+            'CertificateAuthorities': cf_ca,
+            'WorkerInstanceProfileName': cf_instance_profiles.worker,
+            'WorkerInstanceType': ec2_instance_type.worker,
+            'RootVolumeType': cf_root_volume_type,
+            'MetadataHttpTokens': cf_metadata_http_tokens})}] }}
+  loop: "{{ range(worker_count | int) | list }}"
+
+- name: Write the parameter files
+  ansible.builtin.template:
+    src: cf-parameters.json.j2
+    dest: '{{ cf_params_dir }}/{{ item.name }}.json'
+    mode: '0600'
+  loop: "{{ cf_param_sets | selectattr('ready', 'equalto', 'yes') | list }}"
+  loop_control:
+    label: '{{ item.name }}'
+
+- name: Next steps
+  ansible.builtin.debug:
+    msg: >-
+      {{ (cf_param_sets | selectattr('ready', 'equalto', 'yes') | map(attribute='name')
+          | map('regex_replace', '^(.*)$', 'ready: \1.json') | list)
+         + (cf_param_sets | rejectattr('ready', 'equalto', 'yes') | map(attribute='pending') | unique
+          | map('regex_replace', '^', 'pending: ') | list)
+         + ['create a stack: aws cloudformation create-stack --region ' ~ aws_region
+            ~ ' --stack-name <name> --template-body file://' ~ cf_template_dir ~ '/<template>'
+            ~ ' --parameters file://' ~ cf_params_dir ~ '/<name>.json'] }}

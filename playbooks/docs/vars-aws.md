@@ -1,15 +1,43 @@
 # How to use aws.yaml
 
 Variables for AWS, set in `group_vars/all/infra/aws.yml` (see `aws.yml.example`). Partial list: the
-variables added for publish Internal/External and the CloudFormation path.
+variables for publish Internal/External and the CloudFormation path. Defaults are in
+`roles/provision_aws/defaults/main.yml`.
+
+## Both paths
 
 | Variable | Default | Description |
 |---|---|---|
+| ec2_instance_type | bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge` | Instance types. `cloudformation_preflight.yaml` checks each is offered in every AZ used. Bootstrap needs 4 vCPU and 16 GB |
 | public_subnet_ids | `[]` | `install_aws.yaml` path, `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
-| cf_stack_infra | none | `cloudformation_targets.yaml`: name of the stack made from `cloudformation/c2s/02_cluster_infra.yaml` |
-| cf_stack_bootstrap | none | Name of the `04_cluster_bootstrap.yaml` stack |
-| cf_stack_masters | none | Name of the `05_cluster_master_nodes.yaml` stack |
+| vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and the source for in-VPC security group rules on both paths |
+| external_api_allowed_cidr | `''` | Required for External: clients allowed to reach 6443 through the external NLB (03 `ExternalApiAllowedCidr`; master security group on the `install_aws.yaml` path) |
+
+## CloudFormation path (`cloudformation/c2s/`)
+
+`cloudformation_preflight.yaml` checks the region (read-only) and writes one parameter file per
+stack into `cf_params_dir`. `cloudformation_targets.yaml` registers the nodes with the target
+groups after 04 and 05.
+
+| Variable | Default | Description |
+|---|---|---|
+| infrastructure_id | none (required) | The fixed infra ID. Every stack's `InfrastructureName`, the stack names, and the `generate_ignition` rewrite of the installer's random ID all use it |
+| cf_params_dir | `~/cf-params/<infrastructure_id>` | Where the parameter files go |
+| cf_stack_vpc, cf_stack_infra, cf_stack_security, cf_stack_bootstrap, cf_stack_masters | `<infrastructure_id>-vpc`, `-infra`, `-security`, `-bootstrap`, `-masters` | Stack names (01, 02, 03, 04, 05) |
+| cf_stack_worker_prefix | `<infrastructure_id>-worker` | 06 stacks are `<prefix>-0` … `<prefix>-<worker_count - 1>` |
+| cf_az_count | `3` | Upper bound for `AvailabilityZoneCount`; the preflight lowers it to what the region offers |
+| cf_egress_mode | `none` | 01 `EgressMode` (`nat` or `none`) |
+| cf_vpc_endpoint_service_prefix | `com.amazonaws` | 01 `VpcEndpointServicePrefix`; the preflight checks `<prefix>.<region>.<service>` exists |
+| cf_create_ec2_endpoint, cf_create_elb_endpoint, cf_create_sts_endpoint | `true`, `true`, `false` | Which interface endpoints 01 creates (and the preflight checks) |
+| cf_create_network_acl | `false` | 01 `CreateNetworkAcl` |
+| cf_check_instance_types | `true` | Check instance type offerings; needs the `aws` CLI on the host |
+| rhcos_ami_id | `''` | Customer-built RHCOS AMI for 04-06 |
+| cf_bootstrap_ignition_location | `''` | `s3://<bucket>/bootstrap.ign` for 04 |
+| cf_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles from `iam_roles.yaml` |
+| cf_root_volume_type | `gp3` | 05/06 `RootVolumeType` |
+| cf_metadata_http_tokens | `optional` | 04-06 `MetadataHttpTokens` (`required` for IMDSv2) |
 | cf_targets_bootstrap_state | `present` | `absent` removes the bootstrap node from the target groups after bootstrap completes |
 
-`ocp_cluster_publish` (in `all.yml`) must match the `Publish` parameter of the 01, 02 and 03 stacks
-(`Internal` → `internal`, `External` → `external`). `cloudformation_targets.yaml` stops if 02 differs.
+`ocp_cluster_publish` (in `all.yml`) must match the stacks' `Publish`. The preflight writes it in
+lower case into 01-03, and `cloudformation_targets.yaml` stops if 02 differs. `worker_count` must
+be at least 2; the preflight writes one 06 parameter file per worker.

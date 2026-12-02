@@ -20,10 +20,18 @@ echo "== yamllint (repo .yamllint)"
 (cd "$repo" && yamllint cloudformation/c2s/*.yaml \
   playbooks/cloudformation_targets.yaml \
   playbooks/roles/provision_aws/tasks/cloudformation_targets.yml \
+  playbooks/cloudformation_preflight.yaml \
+  playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml \
+  playbooks/roles/provision_aws/tasks/cloudformation_params.yml \
   playbooks/roles/provision_aws/tasks/load_balancer.yml) || rc=1
 
 echo "== ansible-playbook --syntax-check"
-(cd "$repo/playbooks" && ansible-playbook -i localhost, --syntax-check cloudformation_targets.yaml) || rc=1
+for pb in cloudformation_targets.yaml cloudformation_preflight.yaml; do
+  (cd "$repo/playbooks" && ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, --syntax-check "$pb") || rc=1
+done
+
+echo "== preflight and parameter files (offline, fake AWS answers)"
+"$here/preflight-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
