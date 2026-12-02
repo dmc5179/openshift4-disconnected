@@ -1,6 +1,17 @@
 AWSTemplateFormatVersion: 2010-09-09
 Description: Template for OpenShift Cluster Security Elements (Security Groups & IAM)
 
+Parameters:
+  IgnitionBucketName:
+    Description: >-
+      S3 bucket that holds bootstrap.ign. When set, the bootstrap role can read only objects in this bucket.
+      Leave empty to allow s3:GetObject on any bucket.
+    Type: String
+    Default: ""
+
+Conditions:
+  HasIgnitionBucket: !Not [!Equals ["", !Ref IgnitionBucketName]]
+
 Resources:
 
   MasterIamRole:
@@ -142,7 +153,10 @@ Resources:
             Resource: "*"
           - Effect: "Allow"
             Action: "s3:GetObject"
-            Resource: "*"
+            Resource: !If
+            - HasIgnitionBucket
+            - !Sub "arn:${AWS::Partition}:s3:::${IgnitionBucketName}/*"
+            - "*"
       Tags:
       - Key: "Name"
         Value: !Join ["-", [openshift4, "bootstrap", "role"]]
