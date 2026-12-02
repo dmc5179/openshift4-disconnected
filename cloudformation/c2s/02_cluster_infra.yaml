@@ -1,5 +1,5 @@
 AWSTemplateFormatVersion: 2010-09-09
-Description: Template for OpenShift Cluster Network Elements (Route53 & LBs)
+Description: Template for OpenShift cluster load balancers (internal API and machine config; external API when Publish is external)
 
 Parameters:
   InfrastructureName:
@@ -22,10 +22,12 @@ Parameters:
 #    Description: The Route53 zone to register the targets with, such as "example.com".
 #    Type: String
 
-#  PublicSubnets:
-#    Description: The internet-facing subnets.
-#    Type: List<AWS::EC2::Subnet::Id>
-#    Default: ""
+  PublicSubnets:
+    Description: >-
+      Public subnets for the external API load balancer, comma-separated (01's PublicSubnetIds output).
+      Required when Publish is "external"; leave empty for "internal".
+    Type: CommaDelimitedList
+    Default: ""
 
   PrivateSubnets:
     Description: The internal subnets.
@@ -39,9 +41,19 @@ Parameters:
     AllowedValues:
     - "internal"
     - "external"
-    Description: Allow external API access to the cluster
+    Description: >-
+      Must match publish in install-config.yaml (lower case here) and 01/03. "external" adds an
+      internet-facing API load balancer in PublicSubnets. "External" is relative to the partition: in an ISO
+      region it faces that partition's network.
     Default: "internal"
     Type: String
+
+Rules:
+  ExternalNeedsPublicSubnets:
+    RuleCondition: !Equals ['external', !Ref Publish]
+    Assertions:
+    - Assert: !Not [!EachMemberEquals [!Ref PublicSubnets, ""]]
+      AssertDescription: Publish "external" needs PublicSubnets (01's PublicSubnetIds output).
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -54,7 +66,7 @@ Metadata:
         default: "Network Configuration"
       Parameters:
       - VpcId
-#      - PublicSubnets
+      - PublicSubnets
       - PrivateSubnets
       - Publish
 #    - Label:
@@ -67,8 +79,8 @@ Metadata:
         default: "Infrastructure Name"
       VpcId:
         default: "VPC ID"
-#      PublicSubnets:
-#        default: "Public Subnets"
+      PublicSubnets:
+        default: "Public Subnets"
       PrivateSubnets:
         default: "Private Subnets"
       Publish:
@@ -78,7 +90,74 @@ Metadata:
 #      HostedZoneId:
 #        default: "Public Hosted Zone ID"
 
+Conditions:
+  DoExternal: !Equals ['external', !Ref Publish]
+
 Resources:
+
+  # No SecurityGroups on any NLB here, in any partition: ISO-region NLBs can't take them (verified in
+  # us-iso-east-1, assumed for every ISO region), and one design keeps the template the same everywhere.
+  # An NLB without security groups keeps the client IP, so access to 6443 is controlled by the master
+  # security group in 03 (ExternalApiAllowedCidr).
+  ExtApiElb:
+    Condition: DoExternal
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Metadata:
+      # PublicSubnets defaults to "" for Publish=internal; the ExternalNeedsPublicSubnets rule rejects
+      # an empty value when this resource exists.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      Name: !Join ["-", [!Ref InfrastructureName, "ext"]]
+      Scheme: internet-facing
+      IpAddressType: ipv4
+      Subnets: !Ref PublicSubnets
+      Type: network
+      Tags:
+      - Key: "Name"
+        Value: !Join ["-", [!Ref InfrastructureName, "ext"]]
+      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
+        Value: owned
+
+  ExternalApiListener:
+    Condition: DoExternal
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Properties:
+      DefaultActions:
+      - Type: forward
+        TargetGroupArn:
+          Ref: ExternalApiTargetGroup
+      LoadBalancerArn:
+        Ref: ExtApiElb
+      Port: 6443
+      Protocol: TCP
+
+  ExternalApiTargetGroup:
+    Condition: DoExternal
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Properties:
+      Name: !Join ["-", [!Ref InfrastructureName, "aext"]]
+      HealthCheckIntervalSeconds: 10
+      HealthCheckPath: "/readyz"
+      HealthCheckPort: 6443
+      HealthCheckProtocol: HTTPS
+      HealthyThresholdCount: 2
+      UnhealthyThresholdCount: 2
+      Port: 6443
+      Protocol: TCP
+      TargetType: instance
+      VpcId:
+        Ref: VpcId
+      TargetGroupAttributes:
+      - Key: deregistration_delay.timeout_seconds
+        Value: 60
+      Tags:
+      - Key: "Name"
+        Value: !Join ["-", [!Ref InfrastructureName, "aext"]]
+      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
+        Value: owned
 
   IntApiElb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -167,6 +246,32 @@ Resources:
         Value: owned
 
 Outputs:
+  Publish:
+    Description: The Publish value this stack was created with. The Ansible target registration checks it.
+    Value: !Ref Publish
+
+  ExternalApiLoadBalancerName:
+    Condition: DoExternal
+    Description: Full name of the external API load balancer.
+    Value: !GetAtt ExtApiElb.LoadBalancerFullName
+
+  ExternalApiLoadBalancerDnsName:
+    Condition: DoExternal
+    Description: >-
+      DNS name of the external API load balancer. Point api.<cluster>.<base_domain> at it in the public zone
+      (api-int stays on the internal load balancer).
+    Value: !GetAtt ExtApiElb.DNSName
+
+  ExternalApiLoadBalancerHostedZoneId:
+    Condition: DoExternal
+    Description: Canonical hosted zone ID of the external API load balancer, for Route 53 alias records.
+    Value: !GetAtt ExtApiElb.CanonicalHostedZoneID
+
+  ExternalApiTargetGroupArn:
+    Condition: DoExternal
+    Description: ARN of the external API target group. Register the bootstrap and control plane nodes in it.
+    Value: !Ref ExternalApiTargetGroup
+
   InternalApiLoadBalancerName:
     Description: Full name of the internal API load balancer.
     Value: !GetAtt IntApiElb.LoadBalancerFullName

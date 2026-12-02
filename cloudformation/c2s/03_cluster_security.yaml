@@ -26,6 +26,35 @@ Parameters:
     Description: The VPC-scoped resources will belong to this VPC.
     Type: AWS::EC2::VPC::Id
 
+  Publish:
+    AllowedValues:
+    - "internal"
+    - "external"
+    Description: >-
+      Must match publish in install-config.yaml (lower case here) and 01/02. "external" opens 6443 on the
+      control plane nodes to ExternalApiAllowedCidr.
+    Default: "internal"
+    Type: String
+
+  ExternalApiAllowedCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
+    Description: >-
+      Clients allowed to reach the external API (6443) when Publish is "external", for example the admin
+      network on the partition's network, or 0.0.0.0/0. The external NLB has no security groups (ISO NLBs
+      can't take them) and keeps the client IP, so this rule on the control plane nodes is the access control.
+      Leave empty for "internal".
+    Default: ""
+    Type: String
+
+Rules:
+  ExternalNeedsAllowedCidr:
+    RuleCondition: !Equals ['external', !Ref Publish]
+    Assertions:
+    - Assert: !Not [!Equals ['', !Ref ExternalApiAllowedCidr]]
+      AssertDescription: Publish "external" needs ExternalApiAllowedCidr.
+
 Metadata:
   AWS::CloudFormation::Interface:
     ParameterGroups:
@@ -38,6 +67,8 @@ Metadata:
       Parameters:
       - VpcId
       - VpcCidr
+      - Publish
+      - ExternalApiAllowedCidr
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -45,8 +76,33 @@ Metadata:
         default: "VPC ID"
       VpcCidr:
         default: "VPC CIDR"
+      Publish:
+        default: "Internal or External"
+      ExternalApiAllowedCidr:
+        default: "External API Allowed CIDR"
+
+Conditions:
+  DoExternal: !Equals ['external', !Ref Publish]
 
 Resources:
+  MasterIngressExternalApi:
+    Condition: DoExternal
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      # ExternalApiAllowedCidr defaults to "" for Publish=internal; the ExternalNeedsAllowedCidr rule
+      # rejects an empty value when this resource exists.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      Description: External API through the external NLB (client IPs are preserved)
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
+      CidrIp: !Ref ExternalApiAllowedCidr
+
   MasterSecurityGroup:
     Type: AWS::EC2::SecurityGroup
     Properties:
