@@ -336,12 +336,37 @@
   debug:
     var: random_infra_id
 
+- name: Fail if the generated infrastructure name could not be read
+  fail:
+    msg: "Could not read InfraID from {{ ignition_configs }}/.openshift_install_state.json"
+  when: random_infra_id | length == 0
+
+# The installer writes both .yaml and .yml manifests. manifests/cluster-infrastructure-02-config.yml
+# sets the cluster's infrastructure name, and when a file on disk differs from the saved state the
+# installer uses the file (pkg/asset/store/store.go), so missing *.yml leaves the cluster on the
+# random ID while the CloudFormation stacks use infrastructure_id.
 - name: Change random infrastructure name to configured name
   shell: sed -i 's|{{ random_infra_id }}|{{ infrastructure_id }}|g' '{{ item }}'
   with_fileglob:
     - '{{ ignition_configs }}/manifests/*.yaml'
+    - '{{ ignition_configs }}/manifests/*.yml'
     - '{{ ignition_configs }}/openshift/*.yaml'
+    - '{{ ignition_configs }}/openshift/*.yml'
     - '{{ ignition_configs }}/.openshift*'
+  when: random_infra_id != infrastructure_id
+
+- name: Find files that still contain the random infrastructure name
+  shell: grep -rl -- '{{ random_infra_id }}' '{{ ignition_configs }}' || true
+  register: leftover_infra_id
+  changed_when: false
+  when: random_infra_id != infrastructure_id
+
+- name: Fail if any file still contains the random infrastructure name
+  fail:
+    msg: "Still contain {{ random_infra_id }}: {{ leftover_infra_id.stdout_lines | join(', ') }}"
+  when:
+    - random_infra_id != infrastructure_id
+    - leftover_infra_id.stdout | length > 0
 
 - name: Create ignition configs
   shell: "{{ openshift_install }} create ignition-configs --dir={{ ignition_configs }}"
