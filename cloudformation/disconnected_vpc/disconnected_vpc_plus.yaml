@@ -38,6 +38,7 @@ Parameters:
   PullSecretJson:
     Description: OpenShift 4 Pull Secret JSON
     Type: String
+    NoEcho: true
     Default: "{}"
 
   NATInstanceType:
@@ -237,10 +238,10 @@ Resources:
     Type: AWS::EC2::Route
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
   PrivateSubnet2:
     Type: "AWS::EC2::Subnet"
@@ -276,10 +277,10 @@ Resources:
     Condition: DoAz2
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable2
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable2
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
   PrivateSubnet3:
     Type: "AWS::EC2::Subnet"
@@ -315,10 +316,10 @@ Resources:
     Condition: DoAz3
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable3
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable3
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
 ##############################################################################
 #
@@ -494,9 +495,35 @@ Resources:
 
             sleep 5
 
-            # TODO: These rules are not permanent and are lost when instance is rebooted
-            iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 3129
-            iptables -t nat -A PREROUTING -p tcp --dport 443 -j REDIRECT --to-port 3130
+            # Redirect intercepted HTTP/HTTPS to Squid. iptables rules alone are lost on reboot, so a
+            # systemd unit re-adds them on every boot; the script adds each rule only if it is missing.
+            cat > /usr/local/sbin/squid-redirect.sh << 'REDIRECT'
+            #!/bin/bash
+            for rule in "--dport 80 -j REDIRECT --to-port 3129" "--dport 443 -j REDIRECT --to-port 3130"; do
+              iptables -t nat -C PREROUTING -p tcp $rule 2>/dev/null || iptables -t nat -A PREROUTING -p tcp $rule
+            done
+            REDIRECT
+            chmod 755 /usr/local/sbin/squid-redirect.sh
+            cat > /etc/systemd/system/squid-redirect.service << 'UNIT'
+            [Unit]
+            Description=Redirect intercepted HTTP and HTTPS to Squid
+            Wants=network-online.target
+            After=network-online.target firewalld.service
+
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/sbin/squid-redirect.sh
+
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now squid-redirect.service
+
+            # firewalld (installed above) has no rules for the proxy ports and is enabled by the RHEL preset,
+            # so after a reboot it would start and block 3129/3130. Keep it off, as on first boot.
+            systemctl disable --now firewalld || true
 
 
 # End Nat Instance
@@ -574,9 +601,9 @@ Resources:
       IamInstanceProfile: !Ref HelperInstanceProfile
       InstanceType: !Ref BastionInstanceType
       KeyName: !Ref KeyName
-      BlockDeviceMappings: 
+      BlockDeviceMappings:
       - DeviceName: "/dev/sda1"
-        Ebs: 
+        Ebs:
           VolumeType: "gp3"
           DeleteOnTermination: "true"
           VolumeSize: "150"
@@ -601,7 +628,7 @@ Resources:
             attempt_num=1
             until [ $attempt_num -gt $MAX_ATTEMPTS ] || \
                   sudo dnf install -y wget vim podman unzip jq tmux net-tools &> /dev/null; do
-                
+
                 echo "Attempt $attempt_num failed. Trying again in 10 seconds..."
                 sleep 10
                 ((attempt_num++))
@@ -620,13 +647,13 @@ Resources:
             wget -q https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${ocp_ver}/openshift-install-rhel9-amd64.tar.gz
 
             wget -q https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${ocp_ver}/oc-mirror.rhel9.tar.gz
-            
+
             wget -q https://developers.redhat.com/content-gateway/file/pub/cgw/mirror-registry/2.0.9/mirror-registry-amd64.tar.gz
 
             curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
             unzip awscliv2.zip
             ./aws/install
-            
+
             /usr/local/bin/aws s3 cp --quiet openshift-client-linux-amd64-rhel9-${ocp_ver}.tar.gz "s3://${s3_bucket}/"
             /usr/local/bin/aws s3 cp --quiet openshift-install-rhel9-amd64.tar.gz "s3://${s3_bucket}/"
             /usr/local/bin/aws s3 cp --quiet oc-mirror.rhel9.tar.gz "s3://${s3_bucket}/"
@@ -706,7 +733,7 @@ Resources:
         ToPort: 22
         IpProtocol: tcp
       - CidrIp: !Ref VpcCidr
-        FromPort: 8443 
+        FromPort: 8443
         ToPort: 8443
         IpProtocol: tcp
       Tags:
@@ -754,12 +781,12 @@ Resources:
             attempt_num=1
             until [ $attempt_num -gt $MAX_ATTEMPTS ] || \
                   sudo dnf install -y wget vim podman unzip jq tmux &> /dev/null; do
-                
+
                 echo "Attempt $attempt_num failed. Trying again in 10 seconds..."
                 sleep 10
                 ((attempt_num++))
             done
-            
+
             curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
             unzip awscliv2.zip
             ./aws/install
@@ -803,7 +830,7 @@ Resources:
             #sudo firewall-cmd --reload
 
             sudo -u ec2-user mkdir ~ec2-user/.docker
-            sudo -u ec2-user podman login --compat-auth-file ~ec2-user/.docker/auth.json --username=init --password= $(hostname -f):8443 
+            sudo -u ec2-user podman login --compat-auth-file ~ec2-user/.docker/auth.json --username=init --password= $(hostname -f):8443
 
             # Configure SELinux to allow containers in systemd services
             #setsebool -P container_manage_cgroup on

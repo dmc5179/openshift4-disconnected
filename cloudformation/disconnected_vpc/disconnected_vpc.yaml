@@ -214,10 +214,10 @@ Resources:
     Type: AWS::EC2::Route
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
   PrivateSubnet2:
     Type: "AWS::EC2::Subnet"
@@ -253,10 +253,10 @@ Resources:
     Condition: DoAz2
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable2
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable2
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
   PrivateSubnet3:
     Type: "AWS::EC2::Subnet"
@@ -292,10 +292,10 @@ Resources:
     Condition: DoAz3
     DependsOn: NATInstance
     Properties:
-       RouteTableId:
-         Ref: PrivateRouteTable3
-       DestinationCidrBlock: 0.0.0.0/0
-       InstanceId: !Ref NATInstance
+      RouteTableId:
+        Ref: PrivateRouteTable3
+      DestinationCidrBlock: 0.0.0.0/0
+      InstanceId: !Ref NATInstance
 
 ##############################################################################
 #
@@ -398,8 +398,31 @@ Resources:
             yum install -y squid
             systemctl enable --now squid
             sleep 5
-            iptables -t nat -A PREROUTING -p tcp --dport 80 -j REDIRECT --to-port 3129
-            iptables -t nat -A PREROUTING -p tcp --dport 443 -j REDIRECT --to-port 3130
+            # Redirect intercepted HTTP/HTTPS to Squid. iptables rules alone are lost on reboot, so a
+            # systemd unit re-adds them on every boot; the script adds each rule only if it is missing.
+            cat > /usr/local/sbin/squid-redirect.sh << 'REDIRECT'
+            #!/bin/bash
+            for rule in "--dport 80 -j REDIRECT --to-port 3129" "--dport 443 -j REDIRECT --to-port 3130"; do
+              iptables -t nat -C PREROUTING -p tcp $rule 2>/dev/null || iptables -t nat -A PREROUTING -p tcp $rule
+            done
+            REDIRECT
+            chmod 755 /usr/local/sbin/squid-redirect.sh
+            cat > /etc/systemd/system/squid-redirect.service << 'UNIT'
+            [Unit]
+            Description=Redirect intercepted HTTP and HTTPS to Squid
+            Wants=network-online.target
+            After=network-online.target
+
+            [Service]
+            Type=oneshot
+            RemainAfterExit=yes
+            ExecStart=/usr/local/sbin/squid-redirect.sh
+
+            [Install]
+            WantedBy=multi-user.target
+            UNIT
+            systemctl daemon-reload
+            systemctl enable --now squid-redirect.service
 
             cp -a /etc/squid /etc/squid_orig
 
