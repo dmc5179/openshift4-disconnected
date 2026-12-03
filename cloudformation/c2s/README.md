@@ -116,3 +116,22 @@ When the VPC and subnets already exist (for example, provided by the account own
   the public subnets need `kubernetes.io/role/elb`.
 
 01's endpoint, NAT and network ACL settings don't apply: egress and endpoints are the VPC owner's.
+
+## Existing security groups and instance profiles
+
+When another team owns the security groups (for example, a central network team), set
+`cf_existing_security_groups: true` with `cf_master_security_group_id` and `cf_worker_security_group_id`.
+Then:
+
+- no 03 stack: the preflight writes no `<id>-security.json`, and 04–06 get the two group IDs from those
+  variables. 04 still creates the bootstrap's own group;
+- the preflight fails, read-only, when a group doesn't exist, or (with `cf_existing_vpc`) isn't in
+  `vpc_id`;
+- it warns, without failing, when the master group has no ingress rule covering TCP 6443 or 22623, or the
+  worker group none covering TCP 10250. The owner may allow that traffic another way, and 03's full
+  rule set (see `03_cluster_security.yaml`) is theirs to provide.
+
+Instance profiles are parameters of 04–06 already (`aws_instance_profiles`, default the
+`openshift4-*-profile` names `iam_roles.yaml` creates). To use profiles another team made, set
+`aws_instance_profiles` and skip `iam_roles.yaml`. On every run the preflight looks the three names up
+and warns about any that don't exist.

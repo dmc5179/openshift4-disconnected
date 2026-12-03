@@ -55,11 +55,15 @@ public_subnet_ids: []
 # CloudFormation path (cloudformation/c2s/): cloudformation_preflight.yaml checks the region and writes
 # every stack's parameter file from these; cloudformation_targets.yaml registers the nodes.
 # Full list with defaults: roles/provision_aws/defaults/main.yml and docs/vars-aws.md.
-infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the generate_ignition rewrite
+infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack, the generate_ignition rewrite, and the
+                                          # install_aws.yaml node tag kubernetes.io/cluster/<id> (both paths)
 #vpc_cidr: 10.0.0.0/16
 #cf_az_count: 3                           # upper bound; lowered to what the region offers
 #cf_egress_mode: none                     # nat, nat-shared (one NAT gateway for all AZs) or none
 #cf_existing_vpc: false                   # true: VPC and subnets exist; no 01 stack (uses vpc_id, private_subnet_ids, public_subnet_ids)
+#cf_existing_security_groups: false       # true: security groups exist; no 03 stack (uses the two IDs below)
+#cf_master_security_group_id: sg-...
+#cf_worker_security_group_id: sg-...
 #cf_vpc_endpoint_service_prefix: com.amazonaws
 #cf_create_sts_endpoint: false
 #external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External
