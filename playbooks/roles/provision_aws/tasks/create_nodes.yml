@@ -8,7 +8,17 @@
 # when ocp_cluster_publish is External).
 #
 # Variables: ec2_instance_type, ec2_volume_size_root (per role), master_count, worker_count,
-# ec2_key_name, subnet_id, vpc_id, rhcos_ami[rhcos_ver], ocp_cluster_publish.
+# ec2_key_name, subnet_id, vpc_id, rhcos_ami_id, aws_ignition_url_base, ocp_cluster_publish.
+
+- name: Check the AMI and ignition URL
+  ansible.builtin.assert:
+    that:
+      - rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+      - aws_ignition_url_base is match('^https?://')
+    fail_msg: >-
+      Set rhcos_ami_id to the RHCOS AMI in {{ aws_region }} (ISO regions have no Red Hat published AMI;
+      build or copy one into the region), and aws_ignition_url_base to the http(s) URL that serves
+      bootstrap.ign, master.ign and worker.ign.
 
 - name: Node settings per role
   ansible.builtin.set_fact:
@@ -28,9 +38,9 @@
   amazon.aws.ec2_instance:
     name: "{{ ocp_cluster_name }}-{{ item.role }}"
     instance_type: "{{ ec2_instance_type[item.role] }}"
-    image_id: "{{ rhcos_ami[rhcos_ver] }}"
+    image_id: "{{ rhcos_ami_id }}"
     key_name: "{{ ec2_key_name }}"
-    user_data: '{"ignition":{"config":{"replace":{"source":"http://10.0.255.100:80/caas/ignition/{{ item.role }}.ign"}},"version":"3.1.0"}}'
+    user_data: "{{ {'ignition': {'version': '3.1.0', 'config': {'replace': {'source': (aws_ignition_url_base | regex_replace('/$', '')) ~ '/' ~ item.role ~ '.ign'}}}} | to_json }}"
     vpc_subnet_id: "{{ subnet_id }}"
     security_groups: "{{ item.groups }}"
     volumes:

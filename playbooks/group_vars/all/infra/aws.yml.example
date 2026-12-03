@@ -6,16 +6,26 @@ mtu: 9000
 
 # aws_region: 'us-east-1'  # commercial; the us-iso-east-1 value below is the one in effect
 
-rhcos_ami:
-  '4.6.8': 'ami-01d4ce8cb7734d27b'
-  '4.7.0': 'ami-0ccf438713c096327'
-
 aws_region: 'us-iso-east-1'
-ec2_endpoint: 'https://ec2.us-iso-east-1.c2s.ic.gov'
-s3_endpoint: 'https://s3.us-iso-east-1.c2s.ic.gov'
-route53_endpoint: 'https://route53.us-iso-east-1.c2s.ic.gov'
-elb_endpoint: 'https://elasticloadbalancing.us-iso-east-1.c2s.ic.gov'
 aws_ssl_enabled: false
+
+# Required: the RHCOS AMI in aws_region. ISO regions have no Red Hat published AMI, so build or copy
+# one into the region; AMI IDs differ per region, so there is no list here. Used for install-config
+# amiID, the install_aws.yaml nodes and the CloudFormation RhcosAmi (04-06). The CloudFormation
+# preflight checks that the region has it.
+rhcos_ami_id: ''
+
+# install-config serviceEndpoints are built from aws_region for every ISO partition (generate_ignition
+# defaults: aws_iso_partitions). Set this only to override them, for example:
+#aws_service_endpoints:
+#  - {name: ec2, url: 'https://ec2.us-iso-east-1.c2s.ic.gov'}
+#  - {name: s3, url: 'https://s3.us-iso-east-1.c2s.ic.gov'}
+#  - {name: elasticloadbalancing, url: 'https://elasticloadbalancing.us-iso-east-1.c2s.ic.gov'}
+#  - {name: iam, url: 'https://iam.us-iso-east-1.c2s.ic.gov'}
+#  - {name: route53, url: 'https://route53.c2s.ic.gov'}
+
+# install_aws.yaml path: where the nodes fetch <role>.ign (bootstrap, master, worker) from.
+aws_ignition_url_base: 'http://10.0.255.100:80/{{ ocp_cluster_name }}/ignition'
 
 ec2_key_name: ''
 
@@ -36,7 +46,6 @@ infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the 
 #cf_vpc_endpoint_service_prefix: com.amazonaws
 #cf_create_sts_endpoint: false
 #external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External
-#rhcos_ami_id: 'ami-...'                  # customer-built RHCOS AMI (04-06)
 #cf_bootstrap_ignition_location: 's3://<bucket>/bootstrap.ign'
 #cf_targets_bootstrap_state: present      # absent after bootstrap completes
 

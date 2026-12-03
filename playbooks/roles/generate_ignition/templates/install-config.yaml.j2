@@ -29,18 +29,30 @@ platform:
 {% elif platform == 'aws' %}
   aws:
     region: '{{ aws_region }}'
-    amiID: {{ rhcos_ami[ rhcos_ver ] }}
+    amiID: '{{ rhcos_ami_id }}'
+{# serviceEndpoints: aws_service_endpoints if set, else built for ISO partitions (generate_ignition
+    defaults, aws_iso_partitions). Names are the installer's: elasticloadbalancing, not elb. #}
+{% set iso = aws_iso_partitions.get(aws_region | regex_replace('^(us-iso[bf]?-).*$', '\\1')) %}
+{% if aws_service_endpoints | length > 0 %}
+{% set endpoints = aws_service_endpoints %}
+{% elif iso %}
+{% set endpoints = [
+  {'name': 'ec2', 'url': 'https://ec2.' ~ aws_region ~ '.' ~ iso.suffix},
+  {'name': 's3', 'url': 'https://s3.' ~ aws_region ~ '.' ~ iso.suffix},
+  {'name': 'elasticloadbalancing', 'url': 'https://elasticloadbalancing.' ~ aws_region ~ '.' ~ iso.suffix},
+  {'name': 'iam', 'url': 'https://iam.' ~ iso.global_region ~ '.' ~ iso.suffix},
+  {'name': 'route53', 'url': 'https://route53.' ~ iso.suffix},
+] %}
+{% else %}
+{% set endpoints = [] %}
+{% endif %}
+{% if endpoints | length > 0 %}
     serviceEndpoints:
-      - name: ec2
-        url: 'https://ec2.us-iso-east-1.c2s.ic.gov'
-      - name: s3
-        url: 'https://s3.us-iso-east-1.c2s.ic.gov'
-      - name: elb
-        url: 'https://elasticloadbalancing.us-iso-east-1.c2s.ic.gov'
-      - name: iam
-        url: 'https://iam.us-iso-east-1.c2s.ic.gov'
-      - name: route53
-        url: 'https://route53.us-iso-east-1.c2s.ic.gov'
+{% for e in endpoints %}
+      - name: {{ e.name }}
+        url: '{{ e.url }}'
+{% endfor %}
+{% endif %}
 {% elif platform == 'gcp' %}
   none: {}
 {% elif platform == 'bare_metal' %}

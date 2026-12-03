@@ -2,7 +2,6 @@
 # defaults file for provision_aws
 
 
-ami_id: 'ami-00d4375c5625a0988'
 bootstrap_instance_type: 'i3.large'
 ssh_key_name: 'Combine'
 subnet: 'subnet-092a00c216e3afdad'
@@ -18,6 +17,9 @@ aws_openshift_hosts:
     sec_grp_ids: ''
     tag_specs: ''
     ip: ''
+
+# install_aws.yaml: base URL the nodes fetch <role>.ign from (required there, no default).
+aws_ignition_url_base: ''
 
 # Instance types for both paths: install_aws.yaml (create_nodes.yml) and the CloudFormation stacks
 # (cloudformation_preflight.yaml checks each is offered in every AZ used). Bootstrap needs at least
@@ -50,7 +52,7 @@ cf_create_network_acl: false         # 01 CreateNetworkAcl
 cf_check_instance_types: true        # needs the aws CLI on the host running the playbook
 cf_root_volume_type: gp3
 cf_metadata_http_tokens: optional    # or required (IMDSv2)
-rhcos_ami_id: ''                     # customer-built RHCOS AMI in this region (04-06)
+rhcos_ami_id: ''                     # required: customer-built RHCOS AMI in this region (both paths)
 cf_bootstrap_ignition_location: ''   # s3://<bucket>/bootstrap.ign (04)
 cf_instance_profiles:
   bootstrap: openshift4-bootstrap-profile

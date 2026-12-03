@@ -8,6 +8,9 @@ variables for publish Internal/External and the CloudFormation path. Defaults ar
 
 | Variable | Default | Description |
 |---|---|---|
+| rhcos_ami_id | none (required) | The RHCOS AMI in `aws_region`: install-config `amiID`, the `install_aws.yaml` nodes, and CloudFormation `RhcosAmi` (04-06). ISO regions have no Red Hat published AMI and AMI IDs differ per region, so there is no list or default: build or copy one into the region. `generate_ignition` and `create_nodes.yml` check the format; `cloudformation_preflight.yaml` also checks the region has it and it's available |
+| aws_service_endpoints | `[]` | install-config `serviceEndpoints`. Empty builds them from `aws_region` for the ISO partitions (`us-iso-*`, `us-isob-*`, `us-isof-*`; `aws_iso_partitions` in `generate_ignition` defaults, from the AWS SDK partition data) and sets none for commercial and GovCloud. A list of `{name, url}` overrides. Names are the installer's: `elasticloadbalancing`, not `elb` |
+| aws_ignition_url_base | none (required for `install_aws.yaml`) | http(s) URL the `install_aws.yaml` nodes fetch `<role>.ign` from |
 | ec2_instance_type | bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge` | Instance types. `cloudformation_preflight.yaml` checks each is offered in every AZ used. Bootstrap needs 4 vCPU and 16 GB |
 | public_subnet_ids | `[]` | `install_aws.yaml` path, `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
 | vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and the source for in-VPC security group rules on both paths |
@@ -31,7 +34,6 @@ groups after 04 and 05.
 | cf_create_ec2_endpoint, cf_create_elb_endpoint, cf_create_sts_endpoint | `true`, `true`, `false` | Which interface endpoints 01 creates (and the preflight checks) |
 | cf_create_network_acl | `false` | 01 `CreateNetworkAcl` |
 | cf_check_instance_types | `true` | Check instance type offerings; needs the `aws` CLI on the host |
-| rhcos_ami_id | `''` | Customer-built RHCOS AMI for 04-06 |
 | cf_bootstrap_ignition_location | `''` | `s3://<bucket>/bootstrap.ign` for 04 |
 | cf_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles from `iam_roles.yaml` |
 | cf_root_volume_type | `gp3` | 05/06 `RootVolumeType` |

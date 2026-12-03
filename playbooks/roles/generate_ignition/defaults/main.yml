@@ -84,3 +84,17 @@ upi_worker_machineset_patterns:
   - '99_openshift-cluster-api_worker-machineset-*.yaml'
 # true keeps the worker MachineSets for day 2 (edit them to match your infrastructure first)
 keep_worker_machinesets: false
+
+# AWS: required RHCOS AMI in aws_region for install-config amiID (no list: ISO AMIs are customer-built
+# per region).
+rhcos_ami_id: ''
+
+# AWS install-config serviceEndpoints. Empty: built from aws_region with aws_iso_partitions (none for
+# commercial or GovCloud, where the SDK's own endpoints are right). Set a list of {name, url} to override.
+aws_service_endpoints: []
+# ISO partitions by region prefix (the AWS SDK's regionRegex), from the SDK partition data. IAM is one
+# global endpoint per partition, hosted in global_region; Route 53 is global with no region in the name.
+aws_iso_partitions:
+  us-iso-: {partition: aws-iso, suffix: c2s.ic.gov, global_region: us-iso-east-1}
+  us-isob-: {partition: aws-iso-b, suffix: sc2s.sgov.gov, global_region: us-isob-east-1}
+  us-isof-: {partition: aws-iso-f, suffix: csp.hci.ic.gov, global_region: us-isof-south-1}

@@ -7,6 +7,8 @@
 #   B8  VPC endpoint services: <prefix>.<region>.<service> must exist for every endpoint 01 creates.
 #   B6  instance types: each one must be offered in every AZ the stacks use.
 #   A23 at least two compute machines.
+#   P10 rhcos_ami_id: required (ISO regions have no Red Hat AMI and no list can know the customer-built
+#       one) and must be an available image in the region.
 #
 # Sets cf_azs and cf_az_count_effective for cloudformation_params.yml. Makes no changes.
 
@@ -20,11 +22,13 @@
       - cf_egress_mode in ['nat', 'none']
       - (cf_az_count | int) in [1, 2, 3]
       - (worker_count | int) >= 2
+      - rhcos_ami_id is defined and rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
     fail_msg: >-
       Needs: infrastructure_id (lower case, letters, digits and hyphens, at most 27 characters);
       ocp_cluster_publish Internal or External, with external_api_allowed_cidr for External;
       cf_egress_mode nat or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
-      require two compute machines during installation).
+      require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
+      copied into this region (ami- followed by 8 or 17 hex digits).
 
 # B7. zone-type keeps out Local Zones and Wavelength Zones; the installer filters the same way.
 - name: Read the region's availability zones
@@ -108,9 +112,30 @@
     - cf_check_instance_types | bool
     - wanted | difference(offered) | length > 0
 
+# P10. An ID the region doesn't know is an API error, so it's caught here and reported below.
+- name: Read the RHCOS AMI
+  amazon.aws.ec2_ami_info:
+    image_ids: ['{{ rhcos_ami_id }}']
+    region: '{{ aws_region }}'
+    validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+  register: cf_ami_info
+  failed_when: false
+  tags: [aws_api]
+
+- name: Fail when the RHCOS AMI isn't usable in this region
+  ansible.builtin.fail:
+    msg: >-
+      rhcos_ami_id {{ rhcos_ami_id }} is not an available image in {{ aws_region }}
+      ({{ cf_ami_info.msg if cf_ami_info.msg is defined
+          else 'state: ' ~ (cf_ami_info.images | default([]) | map(attribute='state') | join(', ') or 'not found') }}).
+      AMIs are per region: build or copy the RHCOS AMI into {{ aws_region }} and use that ID.
+  when: >-
+    cf_ami_info.images | default([]) | selectattr('state', 'eq', 'available') | list | length != 1
+
 - name: Preflight result
   ansible.builtin.debug:
     msg:
+      - "RHCOS AMI {{ rhcos_ami_id }}: {{ cf_ami_info.images[0].name | default('(no name)') }}"
       - "Region {{ aws_region }}: AZs {{ cf_azs | join(', ') }} (AvailabilityZoneCount={{ cf_az_count_effective }})"
       - "Endpoint services present: {{ cf_endpoint_services | join(', ') }}"
       - "Instance types {{ 'offered in every AZ: ' ~ (ec2_instance_type.values() | unique | join(', ')) if cf_check_instance_types | bool else 'not checked' }}"

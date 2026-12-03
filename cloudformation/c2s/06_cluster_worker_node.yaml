@@ -14,7 +14,9 @@ Parameters:
     Type: String
 
   RhcosAmi:
-    Description: Current Red Hat Enterprise Linux CoreOS AMI to use for bootstrap.
+    Description: >-
+      RHCOS AMI ID for the worker node. ISO regions have no Red Hat published AMI; use the AMI you built
+      for this region (the same one as 04).
     Type: AWS::EC2::Image::Id
 
   Subnet:

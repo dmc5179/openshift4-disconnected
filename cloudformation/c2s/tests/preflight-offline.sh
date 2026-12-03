@@ -2,7 +2,7 @@
 # Offline test of playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml and
 # cloudformation_params.yml. The tasks that call AWS (tag aws_api) are skipped and their results
 # supplied as fake data, so this checks the logic only: AZ count, endpoint and instance type
-# checks, and the parameter files. No AWS calls.
+# checks, the RHCOS AMI checks, and the parameter files. No AWS calls.
 #
 #   cloudformation/c2s/tests/preflight-offline.sh
 set -uo pipefail
@@ -43,6 +43,7 @@ all_offers() { # every type in every listed zone
 }
 stacks='{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":{"VpcId":"vpc-1","PrivateSubnetIds":"subnet-a,subnet-b,subnet-c","PublicSubnetIds":"subnet-d,subnet-e,subnet-f"}}}},{"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}}]}'
 nostacks='{"results":[{"cloudformation":{}},{"cloudformation":{}}]}'
+ami='{"images":[{"image_id":"ami-0123456789abcdef0","state":"available","name":"rhcos-422-test"}]}'
 vpce='{"service_names":["com.amazonaws.us-east-1.s3","com.amazonaws.us-east-1.ec2","com.amazonaws.us-east-1.elasticloadbalancing"]}'
 
 run() { # run <name> <expect ok|fail> <extra-vars json>
@@ -71,7 +72,7 @@ base() { # base <az json> <offers json> <stacks json> [extra key:value json pair
     \"ocp_cluster_publish\":\"External\",\"external_api_allowed_cidr\":\"203.0.113.0/24\",\"worker_count\":3,
     \"ignition_configs\":\"$work/ign\",\"cf_params_dir\":\"$work/params\",\"cf_template_dir\":\"/t\",
     \"rhcos_ami_id\":\"ami-0123456789abcdef0\",\"cf_bootstrap_ignition_location\":\"s3://b/bootstrap.ign\",
-    \"cf_az_info\":$1,\"cf_offerings\":$2,\"cf_existing\":$3,\"cf_vpce_info\":$vpce${4:+,$4}}"
+    \"cf_az_info\":$1,\"cf_offerings\":$2,\"cf_existing\":$3,\"cf_vpce_info\":$vpce,\"cf_ami_info\":$ami${4:+,$4}}"
 }
 
 run "external, 4 AZs, all stacks present" ok "$(base "$(azs b a c d)" "$(offers "$(all_offers a b c)")" "$stacks")"
@@ -82,6 +83,7 @@ check "03 ExternalApiAllowedCidr" 203.0.113.0/24 "$(param t1-security ExternalAp
 check "04 CertificateAuthorities from master.ign" "data:text/plain;charset=utf-8;base64,VEVTVENB" "$(param t1-bootstrap CertificateAuthorities)"
 check "05 Master2Subnet" subnet-c "$(param t1-masters Master2Subnet)"
 check "05 IgnitionLocation" https://api-int.c.example.com:22623/config/master "$(param t1-masters IgnitionLocation)"
+check "04/05/06 RhcosAmi from rhcos_ami_id" ami-0123456789abcdef0 "$(cat "$work"/params/t1-{bootstrap,masters,worker-0}.json | jq -r '.[] | select(.ParameterKey == "RhcosAmi") | .ParameterValue' | sort -u)"
 check "06 one file per worker (3)" 3 "$(find "$work/params" -name 't1-worker-*.json' | wc -l)"
 check "06 worker-2 subnet" subnet-c "$(param t1-worker-2 Subnet)"
 check "same InfrastructureName in every file" t1 "$(jq -r '.[] | select(.ParameterKey == "InfrastructureName") | .ParameterValue' "$work"/params/*.json | sort -u)"
@@ -104,6 +106,13 @@ run "instance type missing in one AZ fails" fail "$(base "$(azs a b c)" "$(offer
 run "worker_count 1 fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"worker_count":1')" "Check the cluster variables"
 run "external without external_api_allowed_cidr fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"external_api_allowed_cidr":""')" "Check the cluster variables"
 run "upper-case infrastructure_id fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"infrastructure_id":"T1"')" "Check the cluster variables"
+run "rhcos_ami_id missing fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":""')" "Check the cluster variables"
+run "rhcos_ami_id not an AMI ID fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":"rhcos-4.22"')" "Check the cluster variables"
+run "AMI unknown in the region fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"cf_ami_info":{"failed":true,"msg":"InvalidAMIID.NotFound"}')" "Fail when the RHCOS AMI isn't usable in this region"
+check "error says AMIs are per region" yes "$(grep -q 'AMIs are per region' <<<"$last_out" && echo yes || echo no)"
+run "AMI still pending fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"cf_ami_info":{"images":[{"image_id":"ami-0123456789abcdef0","state":"pending"}]}')" "Fail when the RHCOS AMI isn't usable in this region"
 
 echo "failures: $fails"
 exit "$fails"

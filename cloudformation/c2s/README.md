@@ -34,7 +34,8 @@ The infra ID is fixed (the same `InfrastructureName` in every stack and in Ansib
 `infrastructure_id`), so 01–03 can be created days before the ignition configs.
 
 Parameter files come from `playbooks/cloudformation_preflight.yaml`. It checks the region first
-(read-only: AZ count, VPC endpoint services, instance type offerings in every AZ used), then writes
+(read-only: AZ count, VPC endpoint services, instance type offerings in every AZ used, and that
+`rhcos_ami_id` is an available image in the region), then writes
 `<cf_params_dir>/<stack>.json` for every stack whose inputs exist. Run it again after each stage.
 Create a stack with:
 
@@ -43,6 +44,8 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
   --parameters file://<cf_params_dir>/<stack>.json [--capabilities CAPABILITY_NAMED_IAM]
 ```
 
+0. Build or copy the RHCOS AMI into the region and set `rhcos_ami_id`. It is required, with no list
+   or default: ISO regions have no Red Hat published AMI, and AMI IDs differ per region.
 1. `iam_roles.yaml` (once per account; roles are shared across clusters).
 2. `ansible-playbook cloudformation_preflight.yaml` → `<id>-vpc.json`. Create `01_vpc.yaml`.
 3. Run the preflight again → `<id>-infra.json`, `<id>-security.json`. Create `02_cluster_infra.yaml`

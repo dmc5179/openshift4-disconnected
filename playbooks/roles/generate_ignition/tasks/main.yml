@@ -3,11 +3,16 @@
 
 # ocp_cluster_publish goes into install-config.yaml (publish) and the default IngressController (scope),
 # and must match the CloudFormation stacks' Publish (lower case there; see docs/vars-aws.md).
-- name: Check ocp_cluster_publish
+# On AWS, rhcos_ami_id becomes install-config amiID.
+- name: Check ocp_cluster_publish and, on AWS, rhcos_ami_id
   ansible.builtin.assert:
     that:
       - ocp_cluster_publish in ['Internal', 'External']
-    fail_msg: "ocp_cluster_publish must be Internal or External, not '{{ ocp_cluster_publish }}'"
+      - platform != 'aws' or rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+    fail_msg: >-
+      ocp_cluster_publish must be Internal or External (is '{{ ocp_cluster_publish }}'). On AWS, rhcos_ami_id
+      must be the RHCOS AMI in {{ aws_region | default('aws_region') }} (is '{{ rhcos_ami_id }}'): ISO regions have no
+      Red Hat published AMI, so build or copy one into the region.
   tags:
     - manifests
     - install-config

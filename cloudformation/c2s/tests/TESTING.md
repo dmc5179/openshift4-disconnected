@@ -53,6 +53,8 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T25 | Stacks created from the generated parameter files (`--parameters file://…`) for 01–06, `worker_count` 06 stacks (C1, A23) | preflight, 01–06 | L2 | ✓ | | no |
 | T26 | `CreateNetworkAcl=yes`: every subnet uses the stack's ACL; the cluster still installs (A22) | 01 | L1 `nacl`, L2 | ✓ | | no |
 | T27 | Machine API manifests removed: after install, `oc get machines,machinesets,controlplanemachinesets -n openshift-machine-api` lists none (worker MachineSets only with `keep_worker_machinesets`) (C7) | `generate_ignition` | L2 | ✓ | | no |
+| T28 | RHCOS AMI: missing or malformed `rhcos_ami_id` stops the preflight, `generate_ignition` and `create_nodes.yml`; an ID the region doesn't have, or a pending image, fails the preflight before any stack exists. Real region: a commercial AMI ID from another region must fail (P10) | preflight, `generate_ignition`, `provision_aws` | L0 `preflight-offline.sh`, L1 | ✓ | ✓ | Which AMI the customer built |
+| T29 | install-config `serviceEndpoints` per partition from `aws_region` (IAM and Route 53 global per partition, `elasticloadbalancing` name), none for commercial and GovCloud, override list wins (P16) | `generate_ignition` | L0 `install-config-offline.sh` | — | — | **yes**: whether the ISO endpoints answer at those names (checked against the SDK partition data only) |
 
 ## L2 run book (commercial)
 
@@ -76,6 +78,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | NLBs reject security groups | Verified in `us-iso-east-1`; other ISO regions assumed | P1 |
 | What "external" reaches (the partition's network) and its public DNS | Partition network | P5 |
 | ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | B9, C8 |
+| install-config `serviceEndpoints` hostnames answer (Route 53 and IAM global per partition) | Only ISO partitions have them; L0 checks them against the AWS SDK partition data only. The 2026-12-04 `us-iso-east-1` run covers `aws-iso` | P16 |
 
 ## Results that would change ISO-side work
 
