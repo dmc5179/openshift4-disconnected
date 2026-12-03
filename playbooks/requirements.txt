@@ -1,0 +1,25 @@
+# Python packages needed to run the AWS playbooks on the control node (helper_node).
+#
+#   pip install -r requirements.txt
+#
+# Minimums are taken from the installed amazon.aws 11.1.0 collection requirements.txt
+# (~/.ansible/collections/ansible_collections/amazon/aws/requirements.txt). install_aws.yaml also
+# installs boto/botocore/boto3 at runtime (provision_aws/vars/main.yml pip_deps); listing them here
+# keeps live runs from depending on whatever versions the host happens to have.
+boto3>=1.35.0
+botocore>=1.35.0
+# amazon.aws 11.x also lists aiobotocore>=2.14.0, but only its s3_* modules need it; the AWS
+# playbooks here don't use any s3 module. Add it if you extend them.
+# Nothing else is required: the roles use only ansible.builtin modules and stdlib Jinja filters
+# (b64encode/b64decode, from_json/from_yaml, to_nice_yaml, items2dict, fileglob, ...).
+#
+# CLI tools the roles and cloudformation/c2s/tests/*.sh call (versions tested on Fedora 44;
+# see playbooks/docs/requirements.md for install notes):
+#   ansible-playbook   ansible-core 2.20.x (2.20.7)
+#   aws                AWS CLI v2 (2.40.0)
+#   cfn-lint           pip install cfn-lint (1.58.0)
+#   yamllint           pip install yamllint (1.38.0)
+#   yq                 mikefarah yq v4, the Go binary, not the Python yq (4.53.3)
+#   jq                 (1.8.1)
+#   openssl            (3.5.9)
+#   shellcheck         (0.11.0; repo pre-commit/CI)

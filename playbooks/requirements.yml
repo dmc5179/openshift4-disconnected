@@ -1,0 +1,28 @@
+---
+# Collections required by the AWS playbooks (install_aws.yaml, cloudformation_preflight.yaml,
+# cloudformation_targets.yaml, generate_ignition.yaml) and the cloudformation/c2s test scripts.
+#
+#   ansible-galaxy collection install -r requirements.yml -p <collections-path>
+#
+# Tested with ansible-core 2.20 (2.20.7). Every other module those playbooks call is in
+# ansible.builtin, and no community.general / ansible.posix module is used. The full
+# module-by-module inventory is requirements-inventory.tsv.
+collections:
+  # EC2, VPC and CloudFormation modules: ec2_security_group, ec2_instance, ec2_instance_info,
+  # aws_az_info, ec2_vpc_net_info, ec2_vpc_subnet_info, ec2_vpc_endpoint_info,
+  # ec2_vpc_endpoint_service_info, ec2_ami_info, cloudformation_info.
+  # 11.x is the line the content was written and tested against (boto3/botocore >= 1.35).
+  - name: amazon.aws
+    version: '>=11.1.0,<12.0.0'
+
+  # ELBv2 modules: elb_target_group, elb_network_lb, elb_target, elb_target_group_info.
+  # community.aws is released in lockstep with amazon.aws: 11.x requires amazon.aws >= 11.
+  # The 4.2.0 release that used to sit in ~/.ansible declares amazon.aws >= 4.2.0 and does not
+  # match amazon.aws 11.x, so it must not be mixed with the pin above.
+  - name: community.aws
+    version: '>=11.0.0,<12.0.0'
+
+  # openssh_keypair (generate_ignition: the cluster node SSH key). Not installed by default.
+  # 3.x supports ansible-core >= 2.17, which covers 2.20.
+  - name: community.crypto
+    version: '>=3.0.0,<4.0.0'
