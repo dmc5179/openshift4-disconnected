@@ -13,6 +13,12 @@
 #   A32 cf_existing_vpc: no 01 stack; vpc_id and private_subnet_ids (+ public_subnet_ids for External)
 #       are checked instead, and the AZs come from those subnets. B7 and B8 are skipped (01 creates
 #       nothing); the VPC's existing endpoints are reported instead.
+#   A30 cf_existing_security_groups: no 03 stack; the two group IDs (cf_master_security_group_id,
+#       cf_worker_security_group_id) are checked to exist and to sit in vpc_id when cf_existing_vpc is
+#       set, with warnings only for the ingress rules 03 would have created (the group's owner may
+#       allow the traffic another way).
+#   The node instance profiles (cf_instance_profiles) are looked up on every run and only warned about:
+#   iam_roles.yaml creates the defaults, or another team supplies existing profiles.
 #
 # Sets cf_azs, cf_az_count_effective and cf_region_ca_url for cloudformation_params.yml. Makes no changes.
 
@@ -161,6 +167,79 @@
         ['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | length > 0
         or cf_byo_untagged | length > 0
 
+# A30. Security groups another team created: no 03 stack, 04-06 get the two IDs. The preflight can't
+# know the full rule set 03 creates, so it fails only on what the stacks need to start (the IDs exist
+# and are in the cluster VPC) and warns on the ingress rules the install path needs.
+- name: Check existing security groups
+  when: cf_existing_security_groups | bool
+  block:
+    - name: Check the existing security group variables
+      ansible.builtin.assert:
+        that:
+          - cf_master_security_group_id is match('^sg-[0-9a-f]+$')
+          - cf_worker_security_group_id is match('^sg-[0-9a-f]+$')
+        fail_msg: >-
+          cf_existing_security_groups needs cf_master_security_group_id and cf_worker_security_group_id,
+          each sg- followed by 8 or 17 hex digits (the IDs of security groups like the ones
+          03_cluster_security.yaml creates for the control plane and compute machines).
+
+    - name: Read the existing security groups
+      amazon.aws.ec2_security_group_info:
+        filters:
+          group-id: ['{{ cf_master_security_group_id }}', '{{ cf_worker_security_group_id }}']
+        region: '{{ aws_region }}'
+        validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+      register: cf_byo_sgs
+      tags: [aws_api]
+
+    - name: Collect the existing security group checks
+      vars:
+        cf_sgs: "{{ cf_byo_sgs.security_groups | default([]) }}"
+        cf_by_id: "{{ cf_sgs | items2dict(key_name='group_id', value_name='ip_permissions') }}"
+      ansible.builtin.set_fact:
+        cf_byo_sg_missing: "{{ [cf_master_security_group_id, cf_worker_security_group_id]
+                               | reject('in', cf_by_id.keys() | list) | sort | list }}"
+        cf_byo_sg_wrong_vpc: "{{ (cf_sgs | rejectattr('vpc_id', 'eq', vpc_id)
+                                  | map(attribute='group_id') | sort | list) if cf_existing_vpc | bool else [] }}"
+        # A rule covers a port when it allows every protocol (ip_protocol '-1') or is tcp with
+        # from_port <= port <= to_port; the ports nothing covers are listed per group below.
+        cf_byo_sg_uncovered: >-
+          {%- set out = {'master': [], 'worker': []} -%}
+          {%- for role, rules, ports in [('master', cf_by_id.get(cf_master_security_group_id, []), [6443, 22623]),
+                                         ('worker', cf_by_id.get(cf_worker_security_group_id, []), [10250])] -%}
+          {%- for port in ports
+                if (rules | selectattr('ip_protocol', 'eq', '-1') | list | length == 0
+                    and rules | selectattr('ip_protocol', 'eq', 'tcp')
+                    | selectattr('from_port', 'defined') | selectattr('to_port', 'defined')
+                    | rejectattr('from_port', 'gt', port) | rejectattr('to_port', 'lt', port)
+                    | list | length == 0) -%}
+          {%- set _ = out[role].append(port) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {{ out }}
+
+    - name: Fail on security groups that are missing or in another VPC
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('Security groups not found in ' ~ aws_region ~ ': ' ~ (cf_byo_sg_missing | join(', ')) ~ '. ')
+             if cf_byo_sg_missing else '' }}
+          {{- ('Security groups not in ' ~ vpc_id ~ ': ' ~ (cf_byo_sg_wrong_vpc | join(', ')) ~ '; the nodes must sit
+          in the same VPC as the subnets and load balancers 01/02 create.') if cf_byo_sg_wrong_vpc else '' }}
+      when: cf_byo_sg_missing | length > 0 or cf_byo_sg_wrong_vpc | length > 0
+
+    # Warnings only: the group's owner may allow this traffic another way (a different rule shape, a
+    # prefix list, NACLs); creating the stacks needs nothing more than the IDs.
+    - name: Report the ingress rules the existing security groups lack
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('Master security group ' ~ cf_master_security_group_id ~ ' has no ingress rule covering TCP '
+              ~ (cf_byo_sg_uncovered.master | sort | join(', ')) ~ ' (6443 API, 22623 machine-config; 03 would
+              create them).') if cf_byo_sg_uncovered.master else '' }}
+          {{- ('Worker security group ' ~ cf_worker_security_group_id ~ ' has no ingress rule covering TCP '
+              ~ (cf_byo_sg_uncovered.worker | sort | join(', ')) ~ ' (10250 kubelet; 03 would create it).')
+             if cf_byo_sg_uncovered.worker else '' }}
+      when: cf_byo_sg_uncovered.master | length > 0 or cf_byo_sg_uncovered.worker | length > 0
+
 - name: Fail when the region reports no availability zones
   ansible.builtin.fail:
     msg: "{{ aws_region }} returned no availability zones of type availability-zone."
@@ -251,6 +330,37 @@
       AMIs are per region: build or copy the RHCOS AMI into {{ aws_region }} and use that ID.
   when: >-
     cf_ami_info.images | default([]) | selectattr('state', 'eq', 'available') | list | length != 1
+
+# The stacks 04-06 pass these names to the nodes, and a stack that names a profile the account
+# doesn't have fails hours into the install. Only a warning: iam_roles.yaml may not have run yet,
+# or another team owns the profiles (A30).
+- name: Read the instance profiles
+  amazon.aws.iam_instance_profile_info:
+    name: '{{ item }}'
+  loop:
+    - '{{ cf_instance_profiles.bootstrap }}'
+    - '{{ cf_instance_profiles.master }}'
+    - '{{ cf_instance_profiles.worker }}'
+  register: cf_profile_info
+  failed_when: false
+  tags: [aws_api]
+
+- name: Report instance profiles that don't exist
+  vars:
+    cf_profiles_missing: >-
+      {%- set names = [cf_instance_profiles.bootstrap, cf_instance_profiles.master, cf_instance_profiles.worker] -%}
+      {%- set out = [] -%}
+      {%- for name, result in (names | zip(cf_profile_info.results | default([])))
+             if not (result.iam_instance_profiles | default([])) -%}
+      {%- set _ = out.append(name) -%}
+      {%- endfor -%}
+      {{ out | sort }}
+  ansible.builtin.debug:
+    msg: >-
+      Instance profile(s) not found: {{ cf_profiles_missing | join(', ') }}. The stacks 04-06 pass these
+      names to the nodes; iam_roles.yaml creates the default names, or set aws_instance_profiles to
+      instance profiles that already exist.
+  when: cf_profiles_missing | length > 0
 
 - name: Preflight result
   ansible.builtin.debug:

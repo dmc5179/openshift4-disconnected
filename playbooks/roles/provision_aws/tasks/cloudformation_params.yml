@@ -11,6 +11,9 @@
 #
 # A32: with cf_existing_vpc there is no 01 stack. VPC and subnets come from vpc_id, private_subnet_ids
 # and public_subnet_ids (checked by the preflight), and no 01 parameter file is written.
+# A30: with cf_existing_security_groups there is no 03 stack either. 04-06 take the master/worker
+# security group IDs from cf_master_security_group_id / cf_worker_security_group_id (checked by the
+# preflight) instead of 03's outputs.
 
 - name: Create the parameter directory
   ansible.builtin.file:
@@ -40,7 +43,12 @@
     cf_vpc: >-
       {{ {'VpcId': vpc_id} if cf_existing_vpc | bool
          else (cf_existing.results[0].cloudformation[cf_stack_vpc] | default({})).stack_outputs | default({}) }}
-    cf_sec: "{{ (cf_existing.results[1].cloudformation[cf_stack_security] | default({})).stack_outputs | default({}) }}"
+    # A30: with cf_existing_security_groups the group IDs come from the variables, not 03's outputs.
+    cf_sec: >-
+      {{ {'MasterSecurityGroupId': cf_master_security_group_id,
+          'WorkerSecurityGroupId': cf_worker_security_group_id}
+         if cf_existing_security_groups | bool
+         else (cf_existing.results[1].cloudformation[cf_stack_security] | default({})).stack_outputs | default({}) }}
     cf_ca: >-
       {{ ((cf_master_ign.content | b64decode | from_json).ignition.security.tls.certificateAuthorities[0].source)
          if cf_master_ign.content is defined else '' }}
@@ -67,6 +75,11 @@
 - name: Build the parameter sets for 01-05
   vars:
     common: '{{ cf_common }}'
+    # Templates whose inputs come from the variables instead of a stack: 01 (cf_existing_vpc),
+    # 03 (cf_existing_security_groups, A30).
+    cf_skipped: >-
+      {{ (['01_vpc.yaml'] if cf_existing_vpc | bool else [])
+         + (['03_cluster_security.yaml'] if cf_existing_security_groups | bool else []) }}
     stacks:
       - name: '{{ cf_stack_vpc }}'
         template: 01_vpc.yaml
@@ -135,7 +148,7 @@
           'RootVolumeType': cf_root_volume_type,
           'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
   ansible.builtin.set_fact:
-    cf_param_sets: "{{ stacks | rejectattr('template', 'eq', '01_vpc.yaml' if cf_existing_vpc | bool else '') | list }}"
+    cf_param_sets: "{{ stacks | rejectattr('template', 'in', cf_skipped) | list }}"
 
 # A23: one 06 stack per compute machine, at least two, spread over the private subnets.
 - name: Add a parameter set per compute machine (06)
@@ -176,6 +189,7 @@
          + (cf_param_sets | rejectattr('ready', 'equalto', 'yes') | map(attribute='pending') | unique
           | map('regex_replace', '^', 'pending: ') | list)
          + (['skipped: ' ~ cf_stack_vpc ~ ' (cf_existing_vpc: VPC ' ~ vpc_id ~ ')'] if cf_existing_vpc | bool else [])
+         + (['skipped: ' ~ cf_stack_security ~ ' (cf_existing_security_groups)'] if cf_existing_security_groups | bool else [])
          + ['create a stack: aws cloudformation create-stack --region ' ~ aws_region
             ~ ' --stack-name <name> --template-body file://' ~ cf_template_dir ~ '/<template>'
             ~ ' --parameters file://' ~ cf_params_dir ~ '/<name>.json'] }}
