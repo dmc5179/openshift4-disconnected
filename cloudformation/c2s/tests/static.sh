@@ -25,6 +25,7 @@ echo "== yamllint (repo .yamllint)"
   playbooks/roles/provision_aws/tasks/cloudformation_params.yml \
   playbooks/roles/provision_aws/tasks/load_balancer.yml \
   playbooks/roles/provision_aws/tasks/create_nodes.yml \
+  playbooks/roles/provision_aws/tasks/tag_legacy_nodes.yml \
   playbooks/roles/provision_aws/tasks/bootstrap_complete.yml \
   playbooks/roles/provision_aws/defaults/main.yml \
   playbooks/install_aws.yaml \
