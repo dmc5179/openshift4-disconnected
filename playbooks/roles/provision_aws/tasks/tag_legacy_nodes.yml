@@ -1,0 +1,71 @@
+---
+# P19. One-time fix-up for clusters built before create_nodes.yml added the OpenShiftNodeIndex tag.
+# create_nodes.yml matches every node on OpenShiftClusterName + OpenShiftRole + OpenShiftNodeIndex
+# (exact_count) and its count assert says how many instances lack the index tag. This gives those
+# instances the next free index per role (after the highest one already in use, so existing nodes keep
+# theirs) and the usual Name, and is safe to run again:
+#   ansible-playbook install_aws.yaml --tags tag_legacy_nodes
+# Instances with no OpenShiftRole tag are left alone: they belong to no known role.
+# Needs infrastructure_id: the instances also get "kubernetes.io/cluster/<infrastructure_id>": "owned" (P22).
+
+- name: Check infrastructure_id
+  ansible.builtin.assert:
+    that:
+      - infrastructure_id is defined and infrastructure_id is match('^[a-z][a-z0-9-]{0,26}$')
+    fail_msg: infrastructure_id is needed for the kubernetes.io/cluster/<infrastructure_id> tag.
+
+- name: Look up the instances
+  amazon.aws.ec2_instance_info:
+    filters:
+      "tag:OpenShiftClusterName": "{{ ocp_cluster_name }}"
+      instance-state-name: [pending, running, stopping, stopped]
+    validate_certs: '{{ aws_ssl_enabled }}'
+  register: aws_legacy_instances
+  tags: [aws_api]
+
+# Not an AWS call, so it can be checked offline (cloudformation/c2s/tests/install-aws-offline.sh).
+- name: Plan the legacy node tags
+  ansible.builtin.set_fact:
+    aws_legacy_plan: >-
+      {%- set out = [] -%}
+      {%- for r in ['bootstrap', 'master', 'worker'] -%}
+      {%-   set inst = aws_legacy_instances.instances | default([])
+                    | selectattr('tags.OpenShiftRole', 'defined')
+                    | selectattr('tags.OpenShiftRole', 'eq', r) | list -%}
+      {%-   set used = inst | selectattr('tags.OpenShiftNodeIndex', 'defined')
+                    | map(attribute='tags.OpenShiftNodeIndex') | map('int') | list -%}
+      {%-   set todo = inst | rejectattr('tags.OpenShiftNodeIndex', 'defined')
+                    | sort(attribute='launch_time,instance_id') | list -%}
+      {%-   set next_idx = (used | max) + 1 if used | length > 0 else 0 -%}
+      {%-   for old in todo -%}
+      {%-     set j = next_idx + loop.index0 -%}
+      {%-     set _ = out.append({
+              'instance_id': old.instance_id,
+              'role': r,
+              'index': j,
+              'name': ocp_cluster_name ~ '-' ~ r ~ ('' if r == 'bootstrap' else '-' ~ j),
+              'OpenShiftNodeIndex': j | string}) -%}
+      {%-   endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Tag the legacy instances
+  amazon.aws.ec2_tag:
+    resource: "{{ item.instance_id }}"
+    # Also the P22 cluster tag, which instances from the old create_nodes.yml lack too.
+    tags: "{{ {'OpenShiftNodeIndex': item.OpenShiftNodeIndex, 'Name': item.name,
+              'kubernetes.io/cluster/' ~ infrastructure_id: 'owned'} }}"
+    state: present
+    validate_certs: '{{ aws_ssl_enabled }}'
+  loop: "{{ aws_legacy_plan }}"
+  loop_control:
+    label: "{{ item.name }}"
+  tags: [aws_api]
+
+- name: Legacy tagging result
+  ansible.builtin.debug:
+    msg: >-
+      {{ 'No instances missing OpenShiftNodeIndex for ' ~ ocp_cluster_name ~ '.'
+         if aws_legacy_plan | length == 0
+         else 'Tagged ' ~ (aws_legacy_plan | map(attribute='name') | join(', '))
+              ~ ' with OpenShiftNodeIndex and Name; re-run create_nodes to confirm the counts.' }}
