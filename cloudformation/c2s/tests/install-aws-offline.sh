@@ -2,7 +2,10 @@
 # Offline checks of the install_aws.yaml path (bundle 8). AWS tasks (tag aws_api) are skipped; their
 # answers are passed in with -e.
 # - create_nodes.yml: the per-node plan (P12 subnets in turn, names, security groups; P11 instance
-#   profile, gp3, IMDS; user data), the input assert (P14 two workers) and the instance count assert.
+#   profile, gp3, IMDS; user data), the input assert (P14 two workers), the instance count assert, the
+#   "kubernetes.io/cluster/<infrastructure_id>": "owned" tag on every spec (P22) and the bootstrap
+#   region CA in user_data plus its asserts (P18).
+# - tag_legacy_nodes.yml (P19): the tagging plan for instances without OpenShiftNodeIndex.
 # - bootstrap_complete.yml (P13): runs with and without a bootstrap instance.
 # - defaults: cf_* follow the shared aws_* values.
 set -uo pipefail
@@ -18,13 +21,15 @@ cat > "$d/p.yml" <<EOF
     - ansible.builtin.include_role: {name: provision_aws, tasks_from: "{{ tasks }}", public: true}
     - ansible.builtin.copy:
         dest: "$d/out.json"
-        content: "{{ {'specs': aws_node_specs | default([]), 'cf_profiles': cf_instance_profiles,
+        content: "{{ {'specs': aws_node_specs | default([]), 'legacy_plan': aws_legacy_plan | default([]),
+                      'cf_profiles': cf_instance_profiles,
                       'cf_volume': cf_root_volume_type, 'cf_tokens': cf_metadata_http_tokens,
                       'bootstrap_ids': ec2_bootstrap_ids | default([])} | to_json }}"
 EOF
 cat > "$d/vars.yml" <<EOF
 ocp_cluster_name: c
 ocp_base_domain: example.com
+infrastructure_id: c-a1b2c
 ocp_cluster_publish: Internal
 aws_region: us-iso-east-1
 aws_ssl_enabled: true
@@ -84,6 +89,40 @@ check "overrides apply to both paths; subnet_id fallback" "b m w | gp2 required 
 run create_nodes -e '{"private_subnet_ids": ["subnet-a", "subnet-b"], "master_count": 3, "worker_count": 3}' -e "$(fake 1 3 3)"
 check "2 subnets: masters a b a, workers a b a" "subnet-a subnet-b subnet-a subnet-a subnet-b subnet-a" "$(q '[.specs[1:][].subnet] | join(" ")')"
 
+echo "== create_nodes.yml cluster tag (P22) and region CA (P18)"
+# The main run above (us-iso-east-1 + http ignition URL + no region_ca) covers "ISO + http passes".
+run create_nodes -e '{"subnet_id": "subnet-x"}' -e "$(fake 1 3 2)"
+check "runs with infrastructure_id from vars.yml" 0 $?
+check "cluster tag on every spec" "6" \
+  "$(q '[.specs[] | select(.tags["kubernetes.io/cluster/c-a1b2c"] == "owned")] | length')"
+check "planned tags carry the per-instance tags" "c c.example.com bootstrap 0" \
+  "$(q '.specs[0].tags | "\(.OpenShiftClusterName) \(.OpenShiftClusterNameVerbose) \(.OpenShiftRole) \(.OpenShiftNodeIndex)"')"
+check "ec2_instance uses the planned tags" 1 "$(grep -cF 'tags: "{{ item.tags }}"' "$nodes")"
+run create_nodes -e '{"subnet_id": "subnet-x", "infrastructure_id": ""}' -e "$(fake 1 3 2)"
+check "empty infrastructure_id fails" "2 yes" \
+  "$? $(grep -q "tagged \\\\\"kubernetes.io/cluster" "$d/log" && echo yes)"
+run create_nodes -e '{"subnet_id": "subnet-x", "infrastructure_id": "X_bad"}' -e "$(fake 1 3 2)"
+check "invalid infrastructure_id fails" 2 $?
+
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/ca.key" -out "$d/ca.pem" -days 1 -subj /CN=Test 2>/dev/null
+run create_nodes -e "$(jq -nc --rawfile ca "$d/ca.pem" '{region_ca: $ca, subnet_id: "subnet-x"}')" -e "$(fake 1 3 2)"
+check "bootstrap user_data CA data URL decodes to the PEM exactly" 0 \
+  "$(jq -r '.specs[0].user_data | fromjson | .ignition.security.tls.certificateAuthorities[0].source' "$d/out.json" \
+    | sed 's|^data:text/plain;charset=utf-8;base64,||' | base64 -d | cmp -s - "$d/ca.pem" && echo 0 || echo 1)"
+check "master and worker user_data have no security key" "null null" \
+  "$(q '"\(.specs[1].user_data | fromjson | .ignition.security) \(.specs[4].user_data | fromjson | .ignition.security)"')"
+run create_nodes -e '{"subnet_id": "subnet-x", "aws_ignition_url_base": "https://10.0.255.100/c/ignition/"}' -e "$(fake 1 3 2)"
+check "ISO region + https URL + no region_ca fails" "2 yes" "$? $(grep -q 'region_ca' "$d/log" && echo yes)"
+run create_nodes -e "$(jq -nc '{region_ca: "garbage", subnet_id: "subnet-x", aws_ignition_url_base: "https://10.0.255.100/c/ignition/"}')" -e "$(fake 1 3 2)"
+check "ISO region + https URL + CA without PEM markers fails" 2 $?
+run create_nodes -e '{"subnet_id": "subnet-x", "aws_region": "us-east-1", "aws_ignition_url_base": "https://10.0.255.100/c/ignition/"}' -e "$(fake 1 3 2)"
+check "non-ISO region + https URL passes without region_ca" 0 $?
+ca_big="-----BEGIN CERTIFICATE-----
+$(head -c 20480 /dev/zero | tr '\0' 'A')
+-----END CERTIFICATE-----"
+run create_nodes -e "$(jq -nc --arg ca "$ca_big" '{region_ca: $ca, subnet_id: "subnet-x", aws_ignition_url_base: "https://10.0.255.100/c/ignition/"}')" -e "$(fake 1 3 2)"
+check "bootstrap user_data over 16384 bytes fails" "2 yes" "$? $(grep -q '16384' "$d/log" && echo yes)"
+
 echo "== create_nodes.yml asserts (P14 and counts)"
 run create_nodes -e '{"subnet_id": "subnet-x", "worker_count": 0}' -e "$(fake 1 3 0)"
 check "worker_count 0 fails" "2 yes" "$? $(grep -q 'worker_count of at least 2' "$d/log" && echo yes)"
@@ -95,6 +134,7 @@ run create_nodes -e '{"subnet_id": "subnet-x", "aws_metadata_http_tokens": "some
 check "bad IMDS setting fails" 2 $?
 run create_nodes -e '{"subnet_id": "subnet-x"}' -e "$(fake 1 4 2)"
 check "extra control plane instance fails the count check" "2 yes" "$? $(grep -q 'Found 1 bootstrap, 4 control plane' "$d/log" && echo yes)"
+check "count fail_msg points at the tag_legacy_nodes run" 1 "$(grep -c 'tags tag_legacy_nodes' "$nodes")"
 
 echo "== bootstrap_complete.yml (P13)"
 run bootstrap_complete -e '{"aws_bootstrap_info": {"instances": [{"instance_id": "i-b0"}]}}'
@@ -106,6 +146,34 @@ run bootstrap_complete -e '{"aws_bootstrap_info": {"instances": []}}'
 check "no bootstrap left: nothing to do" "0 yes" "$? $(grep -q 'No bootstrap instance found for c' "$d/log" && echo yes)"
 check "install_aws.yaml hook tagged never + bootstrap_complete" "never,bootstrap_complete" \
   "$(yq -o json '.[0].tasks[] | select(.import_role.tasks_from == "bootstrap_complete") | .tags' "$here/../../../playbooks/install_aws.yaml" | jq -r 'join(",")')"
+
+echo "== tag_legacy_nodes.yml (P19)"
+legacy_fake() { # mixed tagged/untagged instances; i-other has no OpenShiftRole tag
+  jq -nc '{aws_legacy_instances: {instances: [
+    {instance_id: "i-b0", launch_time: "2026-01-01T10:00:00Z", tags: {OpenShiftRole: "bootstrap", OpenShiftNodeIndex: "0"}},
+    {instance_id: "i-b9", launch_time: "2025-12-01T09:00:00Z", tags: {OpenShiftRole: "bootstrap"}},
+    {instance_id: "i-m0", launch_time: "2026-01-01T10:00:00Z", tags: {OpenShiftRole: "master", OpenShiftNodeIndex: "2"}},
+    {instance_id: "i-m1", launch_time: "2026-01-03T09:00:00Z", tags: {OpenShiftRole: "master"}},
+    {instance_id: "i-m5", launch_time: "2026-01-02T09:00:00Z", tags: {OpenShiftRole: "master"}},
+    {instance_id: "i-w7", launch_time: "2026-01-02T09:00:00Z", tags: {OpenShiftRole: "worker"}},
+    {instance_id: "i-w2", launch_time: "2026-01-02T09:00:00Z", tags: {OpenShiftRole: "worker"}},
+    {instance_id: "i-other", launch_time: "2025-06-01T09:00:00Z", tags: {}}]}}'
+}
+run tag_legacy_nodes -e "$(legacy_fake)"
+check "tag_legacy_nodes runs offline (plan needs no AWS calls)" 0 $?
+check "plan: untagged instances per role, i-other skipped" "i-b9 i-m5 i-m1 i-w2 i-w7" \
+  "$(q '[.legacy_plan[].instance_id] | join(" ")')"
+check "plan: indices continue after the highest used" "1 3 4 0 1" "$(q '[.legacy_plan[].index] | join(" ")')"
+check "plan: names" "c-bootstrap c-master-3 c-master-4 c-worker-0 c-worker-1" "$(q '[.legacy_plan[].name] | join(" ")')"
+check "plan: roles" "bootstrap master master worker worker" "$(q '[.legacy_plan[].role] | join(" ")')"
+check "ec2_tag applies OpenShiftNodeIndex and Name" \
+  'resource: "{{ item.instance_id }}"|OpenShiftNodeIndex: "{{ item.OpenShiftNodeIndex }}"|Name: "{{ item.name }}"' \
+  "$(grep -oE 'resource: .*|OpenShiftNodeIndex: .*|Name: .*' "$roles/provision_aws/tasks/tag_legacy_nodes.yml" | paste -sd'|')"
+run tag_legacy_nodes -e '{"aws_legacy_instances": {"instances": []}}'
+check "no legacy instances: nothing to do" "0 yes" \
+  "$? $(grep -q 'No instances missing OpenShiftNodeIndex' "$d/log" && echo yes)"
+check "install_aws.yaml hook tagged never + tag_legacy_nodes" "never,tag_legacy_nodes" \
+  "$(yq -o json '.[0].tasks[] | select(.import_role.tasks_from == "tag_legacy_nodes") | .tags' "$here/../../../playbooks/install_aws.yaml" | jq -r 'join(",")')"
 
 echo "== P15: orphaned defaults and commented blocks gone"
 check "no orphaned defaults" 0 "$(grep -cE '^(bootstrap_instance_type|ssh_key_name|subnet|security_group_ids|tag_specs|aws_openshift_hosts):|^#(ip_addr|--user-data)' "$roles/provision_aws/defaults/main.yml")"

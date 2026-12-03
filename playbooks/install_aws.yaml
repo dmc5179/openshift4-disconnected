@@ -45,6 +45,16 @@
       tags:
         - ec2
 
+    # One-time for clusters built before OpenShiftNodeIndex tags existed (see tag_legacy_nodes.yml):
+    #   ansible-playbook install_aws.yaml --tags tag_legacy_nodes
+    - name: AWS | Tag legacy nodes
+      import_role:
+        name: provision_aws
+        tasks_from: tag_legacy_nodes
+      tags:
+        - never
+        - tag_legacy_nodes
+
     # After `openshift-install wait-for bootstrap-complete`:
     #   ansible-playbook install_aws.yaml --tags bootstrap_complete [-e aws_terminate_bootstrap=true]
     - name: AWS | Remove the bootstrap node
