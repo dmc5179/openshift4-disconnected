@@ -166,9 +166,12 @@ check "plan: untagged instances per role, i-other skipped" "i-b9 i-m5 i-m1 i-w2 
 check "plan: indices continue after the highest used" "1 3 4 0 1" "$(q '[.legacy_plan[].index] | join(" ")')"
 check "plan: names" "c-bootstrap c-master-3 c-master-4 c-worker-0 c-worker-1" "$(q '[.legacy_plan[].name] | join(" ")')"
 check "plan: roles" "bootstrap master master worker worker" "$(q '[.legacy_plan[].role] | join(" ")')"
-check "ec2_tag applies OpenShiftNodeIndex and Name" \
-  'resource: "{{ item.instance_id }}"|OpenShiftNodeIndex: "{{ item.OpenShiftNodeIndex }}"|Name: "{{ item.name }}"' \
-  "$(grep -oE 'resource: .*|OpenShiftNodeIndex: .*|Name: .*' "$roles/provision_aws/tasks/tag_legacy_nodes.yml" | paste -sd'|')"
+check "ec2_tag applies OpenShiftNodeIndex, Name and the cluster tag (P22)" 3 \
+  "$(yq -o json '.[] | select(has("amazon.aws.ec2_tag")) | .["amazon.aws.ec2_tag"].tags' "$roles/provision_aws/tasks/tag_legacy_nodes.yml" \
+    | grep -oE "'OpenShiftNodeIndex': item.OpenShiftNodeIndex|'Name': item.name|'kubernetes.io/cluster/' ~ infrastructure_id: 'owned'" | wc -l)"
+run tag_legacy_nodes -e "$(legacy_fake)" -e '{"infrastructure_id": ""}'
+check "tag_legacy_nodes without infrastructure_id fails" "2 yes" \
+  "$? $(grep -q 'infrastructure_id is needed' "$d/log" && echo yes)"
 run tag_legacy_nodes -e '{"aws_legacy_instances": {"instances": []}}'
 check "no legacy instances: nothing to do" "0 yes" \
   "$? $(grep -q 'No instances missing OpenShiftNodeIndex' "$d/log" && echo yes)"

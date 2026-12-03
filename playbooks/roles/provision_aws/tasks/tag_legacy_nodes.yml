@@ -11,7 +11,7 @@
 - name: Check infrastructure_id
   ansible.builtin.assert:
     that:
-      - infrastructure_id is defined and infrastructure_id is match('^[a-z][a-z0-9-]{0,26}x27)
+      - infrastructure_id is defined and infrastructure_id is match('^[a-z][a-z0-9-]{0,26}$')
     fail_msg: infrastructure_id is needed for the kubernetes.io/cluster/<infrastructure_id> tag.
 
 - name: Look up the instances
