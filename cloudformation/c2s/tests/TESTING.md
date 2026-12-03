@@ -55,7 +55,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T27 | Machine API manifests removed: after install, `oc get machines,machinesets,controlplanemachinesets -n openshift-machine-api` lists none (worker MachineSets only with `keep_worker_machinesets`) (C7) | `generate_ignition` | L2 | ✓ | | no |
 | T28 | RHCOS AMI: missing or malformed `rhcos_ami_id` stops the preflight, `generate_ignition` and `create_nodes.yml`; an ID the region doesn't have, or a pending image, fails the preflight before any stack exists. Real region: a commercial AMI ID from another region must fail (P10) | preflight, `generate_ignition`, `provision_aws` | L0 `preflight-offline.sh`, L1 | ✓ | ✓ | Which AMI the customer built |
 | T29 | install-config `serviceEndpoints` per partition from `aws_region` (IAM and Route 53 global per partition, `elasticloadbalancing` name), none for commercial and GovCloud, override list wins (P16) | `generate_ignition` | L0 `generate-ignition-offline.sh` | — | — | **yes**: whether the ISO endpoints answer at those names (checked against the SDK partition data only) |
-| T30 | Region CA and ISO-F offline: `region_ca` required in ISO regions, PEM only, at most 4,096 bytes as a data URL, decodes back to the PEM in 04; `additionalTrustBundle` = `region_ca` + `additional_cas` and stays valid YAML; policy left default; IngressController `Unmanaged` in ISO-F; R1 writes `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (B5, B5a, B5b, C8, R1) | preflight, `generate_ignition` | L0 `preflight-offline.sh`, `generate-ignition-offline.sh` | — | — | Whether ISO-F components then trust the endpoints |
+| T30 | Region CA and cloud CA workaround offline: `region_ca` required in ISO regions, PEM only, at most 4,096 bytes as a data URL, decodes back to the PEM in 04; `additionalTrustBundle` = `region_ca` + `additional_cas` and stays valid YAML; policy left default; IngressController `Unmanaged` in ISO-F; R1 runs only for ISO partitions `IsSecretRegion()` misses (`us-isof-*`, not `us-iso-west-1` or `us-isob-west-1`) and writes `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (B5, B5a, B5b, C8, R1) | preflight, `generate_ignition` | L0 `preflight-offline.sh`, `generate-ignition-offline.sh` | — | — | Whether ISO-F components then trust the endpoints |
 
 ## L2 run book (commercial)
 
@@ -74,7 +74,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | `ec2.<URLSuffix>` principal with ISO suffixes | Only ISO partitions have those suffixes | B1 |
 | Endpoint service prefix and which endpoint services exist | Only listed in the ISO region; the preflight (T23) checks it before any stack is created | B2, B8 |
 | Which CA the region's S3 and API endpoints present (assumed: the region CA) | ISO-only PKI | B5, B5a |
-| ISO-F: components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` | ISO-F only | R1 |
+| Components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (ISO partitions the installer misses: `aws-iso-f` today) | ISO-F only today | R1 |
 | Customer-built RHCOS AMI | Red Hat publishes none for ISO | A6 |
 | Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | B6, B7 |
 | NLBs reject security groups | Verified in `us-iso-east-1`; other ISO regions assumed | P1 |

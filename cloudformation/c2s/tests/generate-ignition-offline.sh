@@ -5,7 +5,8 @@
 #   hostnames are the AWS SDK partition data, where iam and route53 are global per partition);
 #   additionalTrustBundle = region_ca + additional_cas (B5b).
 # - cluster-ingress-default-ingresscontroller.yaml.j2: dnsManagementPolicy, Unmanaged in ISO-F (C8).
-# - tasks/aws_isof_cloud_ca_manifest.yml and aws_isof_cloud_ca_bootstrap.yml on fake files (R1).
+# - R1: which regions need the cloud CA workaround (ISO partitions IsSecretRegion() misses), then
+#   tasks/aws_cloud_ca_manifest.yml and aws_cloud_ca_bootstrap.yml on fake files.
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 role=$(cd "$here/../../../playbooks/roles/generate_ignition" && pwd)
@@ -95,7 +96,22 @@ render us-iso-east-1 > /dev/null; check "aws-iso: Managed" Managed "$(dns)"
 render us-iso-east-1 '{"ingress_dns_management_policy":"Unmanaged"}' > /dev/null; check "override to Unmanaged" Unmanaged "$(dns)"
 check "ingress manifest is valid YAML" "" "$(cat "$d/lint")"
 
-echo "== ISO-F cloud CA workaround (R1)"
+echo "== cloud CA workaround for ISO partitions the installer misses (R1)"
+cat > "$d/cond.yml" <<EOF2
+- hosts: localhost
+  gather_facts: false
+  vars_files: [$role/defaults/main.yml]
+  tasks:
+    - ansible.builtin.debug: {msg: "R1={{ cloud_ca_workaround_needed | bool }}"}
+EOF2
+cond() { ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/cond.yml" -e aws_region="$1" ${2:+-e "$2"} 2>&1 | grep -o 'R1=[A-Za-z]*'; }
+check "R1 not needed: us-iso-east-1 (installer covers aws-iso)" R1=False "$(cond us-iso-east-1)"
+check "R1 not needed: us-iso-west-1 (any aws-iso region)" R1=False "$(cond us-iso-west-1)"
+check "R1 not needed: us-isob-west-1 (any aws-iso-b region)" R1=False "$(cond us-isob-west-1)"
+check "R1 needed: us-isof-east-1" R1=True "$(cond us-isof-east-1)"
+check "R1 needed: us-isof-south-1" R1=True "$(cond us-isof-south-1)"
+check "R1 not needed: us-east-1" R1=False "$(cond us-east-1)"
+check "R1 off once the installer covers aws-iso-f" R1=False "$(cond us-isof-south-1 '{"installer_secret_region_partitions":["aws-iso","aws-iso-b","aws-iso-f"]}')"
 mkdir -p "$d/ign/manifests"
 cat > "$d/ign/manifests/cloud-provider-config.yaml" <<'EOF'
 apiVersion: v1
@@ -114,8 +130,8 @@ cat > "$d/r1.yml" <<EOF
   gather_facts: false
   vars_files: [$role/defaults/main.yml]
   tasks:
-    - ansible.builtin.include_tasks: $role/tasks/aws_isof_cloud_ca_manifest.yml
-    - ansible.builtin.include_tasks: $role/tasks/aws_isof_cloud_ca_bootstrap.yml
+    - ansible.builtin.include_tasks: $role/tasks/aws_cloud_ca_manifest.yml
+    - ansible.builtin.include_tasks: $role/tasks/aws_cloud_ca_bootstrap.yml
 EOF
 ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/r1.yml" -e @"$d/vars.yml" \
   -e aws_region=us-isof-south-1 -e "$cas" > "$d/log" 2>&1 || { echo "R1 run failed"; tail -20 "$d/log"; fails=$((fails + 1)); }

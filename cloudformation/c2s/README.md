@@ -59,7 +59,7 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
    - `api` → `InternalApiLoadBalancerDnsName` for Internal, `ExternalApiLoadBalancerDnsName` (the
      partition's public zone, or the DNS that serves that network) for External.
 4. When DNS works: Ansible `generate_ignition.yaml` (manifests, machine manifest removal, infra ID
-   rewrite, ignition configs; in ISO-F also the cloud CA the installer skips there, see below). Upload `bootstrap.ign` to `cf_bootstrap_ignition_location`. Then,
+   rewrite, ignition configs; in ISO partitions the installer misses, also the cloud CA, see below). Upload `bootstrap.ign` to `cf_bootstrap_ignition_location`. Then,
    within 12 hours:
 5. Run the preflight again → `<id>-bootstrap.json`, `<id>-masters.json`, `<id>-worker-0.json` …
    (one per `worker_count`, at least 2). Create `04_cluster_bootstrap.yaml` and
@@ -76,9 +76,12 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
    the default IngressController is `dnsManagementPolicy: Unmanaged` (`ingress_dns_management_policy`),
    because the ingress operator's Route 53 calls fail there, so this record is always yours to make.
 
-ISO-F (`us-isof-*`) and the region CA: the installer copies `additionalTrustBundle` into the
-cloud-provider-config `ca-bundle.pem` and the bootstrap's `/opt/openshift/tls/cloud-ca-cert.pem` only
-for `aws-iso` and `aws-iso-b`. `generate_ignition` does both for `aws-iso-f`, after `create manifests`
-and after `create ignition-configs`, so upload `bootstrap.ign` after the role has finished.
+The region CA and the installer's `IsSecretRegion()`: the installer copies `additionalTrustBundle`
+into the cloud-provider-config `ca-bundle.pem` and the bootstrap's `/opt/openshift/tls/cloud-ca-cert.pem`
+only for the partitions `IsSecretRegion()` matches: `aws-iso` and `aws-iso-b`, every region in them
+(it resolves the partition from the region with the SDK's regex). For any other ISO partition
+(`aws-iso-f` in 4.22; `installer_secret_region_partitions` lists the covered ones) `generate_ignition`
+does both, after `create manifests` and after `create ignition-configs`, so upload `bootstrap.ign`
+after the role has finished.
 `additionalTrustBundlePolicy` stays at its default in every region: AWS API clients read the CA from
 `ca-bundle.pem`, and nodes from `user-ca-bundle`, whatever the policy.

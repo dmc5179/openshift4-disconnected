@@ -102,6 +102,15 @@ aws_iso_partitions:
 aws_iso_partition: >-
   {{ (aws_iso_partitions.get((aws_region | default('')) | regex_replace('^(us-iso[bf]?-).*$', '\1')) or {}).partition | default('') }}
 
+# ISO partitions whose region CA the installer copies into cloud-provider-config ca-bundle.pem and the
+# bootstrap cloud-ca-cert.pem itself: IsSecretRegion() (installer release-4.22
+# pkg/asset/installconfig/aws/regions.go:58-71) matches these partition IDs, resolved from the region by
+# the SDK's regex, so every region in them is covered. Any other ISO partition (aws-iso-f in 4.22) gets
+# the workaround in tasks/aws_cloud_ca_*.yml. Add a partition here once the installer covers it.
+installer_secret_region_partitions: [aws-iso, aws-iso-b]
+# true when aws_region is in an ISO partition that IsSecretRegion() misses.
+cloud_ca_workaround_needed: "{{ aws_iso_partition != '' and aws_iso_partition not in installer_secret_region_partitions }}"
+
 # Region CA (REGION_CA): PEM of the CA that signs every AWS API endpoint in aws_region, S3 included.
 # Required in the ISO partitions. It goes into additionalTrustBundle here, and is the only CA in the
 # bootstrap's Ignition pointer config (CloudFormation 04 RegionCertificateAuthority).
@@ -109,8 +118,8 @@ region_ca: ''
 # ADDITIONAL_CAS: optional combined PEM of one or more further CAs for additionalTrustBundle (any platform).
 additional_cas: ''
 # install-config additionalTrustBundle: the mirror registry CA (private_registry), region_ca (AWS) and
-# additional_cas. The ISO-F workaround (tasks/aws_isof_cloud_ca_*.yml) copies the same bundle, as the
-# installer does itself for aws-iso and aws-iso-b.
+# additional_cas. The cloud CA workaround (tasks/aws_cloud_ca_*.yml, cloud_ca_workaround_needed)
+# copies the same bundle, as the installer does itself for installer_secret_region_partitions.
 # Double-quoted so YAML turns \n into a newline before Jinja sees it (in a folded scalar it stays literal).
 install_trust_bundle: "{{ (([slurped_registry_ca_bundle_b64.content | b64decode | trim] if private_registry | bool else [])
   + ([region_ca | trim] if platform == 'aws' and region_ca | trim | length > 0 else [])

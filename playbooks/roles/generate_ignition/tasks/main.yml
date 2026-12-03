@@ -211,11 +211,12 @@
   tags:
     - manifests
 
-# R1, ISO-F only: the installer copies additionalTrustBundle into cloud-provider-config for aws-iso and
-# aws-iso-b but not aws-iso-f (IsSecretRegion). Drop when the installer covers aws-iso-f.
-- name: Add the trust bundle to cloud-provider-config (ISO-F)
-  ansible.builtin.include_tasks: aws_isof_cloud_ca_manifest.yml
-  when: platform == 'aws' and aws_iso_partition == 'aws-iso-f'
+# R1: the installer copies additionalTrustBundle into cloud-provider-config only for the partitions its
+# IsSecretRegion() matches (installer_secret_region_partitions). Do it for any other ISO partition
+# (aws-iso-f in 4.22).
+- name: Add the trust bundle to cloud-provider-config (ISO partitions the installer misses)
+  ansible.builtin.include_tasks: aws_cloud_ca_manifest.yml
+  when: platform == 'aws' and cloud_ca_workaround_needed | bool
 
 - name: Set masters to unschedulable
   replace:
@@ -435,10 +436,10 @@
   tags:
     - ignition
 
-# R1, ISO-F only: the bootstrap's /opt/openshift/tls/cloud-ca-cert.pem, also skipped for aws-iso-f.
-- name: Add the trust bundle to the bootstrap cloud CA file (ISO-F)
-  ansible.builtin.include_tasks: aws_isof_cloud_ca_bootstrap.yml
-  when: platform == 'aws' and aws_iso_partition == 'aws-iso-f'
+# R1: the bootstrap's /opt/openshift/tls/cloud-ca-cert.pem, skipped by the installer in the same cases.
+- name: Add the trust bundle to the bootstrap cloud CA file (ISO partitions the installer misses)
+  ansible.builtin.include_tasks: aws_cloud_ca_bootstrap.yml
+  when: platform == 'aws' and cloud_ca_workaround_needed | bool
   tags:
     - ignition
 

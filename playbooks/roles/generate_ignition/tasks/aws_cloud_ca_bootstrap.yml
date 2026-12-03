@@ -4,7 +4,8 @@
 # pkg/asset/tls/cloudprovidercabundle.go:41-52), and bootkube passes it to the MCO bootstrap render
 # (--cloud-provider-ca-file). Without it the bootstrap renders node configs without the cloud CA while
 # the cluster's MCO renders them with it (from ca-bundle.pem), so every node gets a second config after
-# install. This adds the file to bootstrap.ign for aws-iso-f, replacing any earlier copy.
+# install. This adds the file to bootstrap.ign in the same cases (cloud_ca_workaround_needed), replacing
+# any earlier copy.
 
 - name: Read bootstrap.ign
   ansible.builtin.slurp:

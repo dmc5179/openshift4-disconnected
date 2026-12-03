@@ -3,7 +3,8 @@
 # cloud-provider-config ConfigMap, key ca-bundle.pem, only when IsSecretRegion() is true (aws-iso,
 # aws-iso-b; installer pkg/asset/manifests/cloudproviderconfig.go:104-110). AWS API clients read it from
 # openshift-config-managed/kube-cloud-config, so without it nothing in an ISO-F cluster trusts the
-# region's endpoints. This does the same for aws-iso-f.
+# region's endpoints. This does the same for any other ISO partition (cloud_ca_workaround_needed:
+# aws-iso-f in 4.22).
 
 - name: Read manifests/cloud-provider-config.yaml
   ansible.builtin.slurp:
