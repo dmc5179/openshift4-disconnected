@@ -12,10 +12,12 @@
 #
 #   aws-check.sh [--env FILE] [--level static|read|stacks|all] [--region R] [--ami ami-...]
 #                [--ami-owner ACCOUNT] [--subnet subnet-...] [--region-ca PEM] [--scenarios "a b"] [--yes]
+#   aws-check.sh --env FILE --check-env   # parse the env file and name the keys read; no AWS calls
 #
 # Default: --env secrets/aws.env (relative to the current directory), --level read (runs static first).
 #
-# The env file holds KEY=VALUE lines. Only these keys are read (the file is parsed, never sourced):
+# The env file holds KEY=VALUE lines (also `export KEY=...` and `declare -x KEY="..."`, the output of
+# `export -p`). Only these keys are read (the file is parsed, never sourced):
 #   AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_REGION, AWS_DEFAULT_REGION,
 #   AWS_PROFILE, AWS_CA_BUNDLE
 # Values are never printed. Results go to tests/results/<time>-<region>/ (git-ignored); at the end every
@@ -35,6 +37,7 @@ subnet=""
 region_ca=""
 scenarios="internal-isolated external-isolated internal-nat internal-nat-shared nacl negative"
 yes=false
+check_env=false
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -47,6 +50,7 @@ while [ $# -gt 0 ]; do
     --region-ca) region_ca=$2; shift 2 ;;
     --scenarios) scenarios=$2; shift 2 ;;
     --yes) yes=true; shift ;;
+    --check-env) check_env=true; shift ;;
     -h|--help) sed -n '2,25p' "$0"; exit 0 ;;
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
@@ -69,19 +73,27 @@ load_env() {
      && ! git -C "$(dirname "$env_file")" check-ignore -q "$(basename "$env_file")"; then
     echo "$env_file is in a git work tree and not ignored; add it to .gitignore first" >&2; exit 2
   fi
-  local line key val n=0
+  # Accepted line forms: KEY=value, export KEY=value, declare -x KEY="value" (export -p output).
+  # Messages name keys and line numbers only, never values or whole lines.
+  local line key val n=0 ln=0 names=()
   while IFS= read -r line || [ -n "$line" ]; do
-    line=${line#export }
-    [[ $line =~ ^[[:space:]]*(#|$) ]] && continue
-    key=${line%%=*}; val=${line#*=}
-    val=${val%\"}; val=${val#\"}; val=${val%\'}; val=${val#\'}
+    ln=$((ln + 1))
+    line=${line#"${line%%[![:space:]]*}"}
+    [[ $line =~ ^(#|$) ]] && continue
+    if [[ $line =~ ^declare[[:space:]]+-[A-Za-z]+[[:space:]]+(.*)$ ]]; then line=${BASH_REMATCH[1]}
+    elif [[ $line =~ ^export[[:space:]]+(.*)$ ]]; then line=${BASH_REMATCH[1]}; fi
+    if [[ ! $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
+      echo "ignoring line $ln of $env_file (not KEY=value)" >&2; continue
+    fi
+    key=${BASH_REMATCH[1]}; val=${BASH_REMATCH[2]}
+    if [[ $val =~ ^\"(.*)\"$ ]] || [[ $val =~ ^\'(.*)\'$ ]]; then val=${BASH_REMATCH[1]}; fi
     case $key in
       AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_REGION|AWS_DEFAULT_REGION|AWS_PROFILE|AWS_CA_BUNDLE)
-        export "$key=$val"; n=$((n + 1)) ;;
-      *) echo "ignoring key ${key} in $env_file" >&2 ;;
+        export "$key=$val"; n=$((n + 1)); names+=("$key") ;;
+      *) echo "ignoring key $key (line $ln of $env_file)" >&2 ;;
     esac
   done < "$env_file"
-  echo "read $n key(s) from $env_file (values not shown)"
+  echo "read $n key(s) from $env_file: ${names[*]:-none} (values not shown)"
   # values to scan the logs for at the end
   secrets_list=$(mktemp); chmod 600 "$secrets_list"
   printf '%s\n' "${AWS_ACCESS_KEY_ID:-}" "${AWS_SECRET_ACCESS_KEY:-}" "${AWS_SESSION_TOKEN:-}" | grep -v '^$' > "$secrets_list" || true
@@ -89,6 +101,7 @@ load_env() {
 
 region=${region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}
 secrets_list=""
+if $check_env; then load_env; rm -f "$secrets_list"; exit 0; fi
 if [ "$level" != static ]; then
   load_env
   region=${region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}

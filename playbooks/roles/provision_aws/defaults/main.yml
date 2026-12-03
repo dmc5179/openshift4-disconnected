@@ -46,6 +46,9 @@ vpc_cidr: 10.0.0.0/16
 cf_az_count: 3                       # upper bound; the preflight lowers it to what the region has
 cf_egress_mode: none                 # nat, nat-shared (one NAT gateway for all AZs) or none (01 EgressMode)
 cf_existing_vpc: false               # true: no 01 stack; use vpc_id, private_subnet_ids, public_subnet_ids
+cf_existing_security_groups: false   # true (A30): no 03 stack; 04-06 use the two IDs below
+cf_master_security_group_id: ''
+cf_worker_security_group_id: ''
 cf_vpc_endpoint_service_prefix: com.amazonaws
 cf_create_ec2_endpoint: true
 cf_create_elb_endpoint: true

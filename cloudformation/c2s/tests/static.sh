@@ -43,6 +43,8 @@ echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (o
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== install_aws.yaml: node plan, asserts, bootstrap removal (offline)"
 "$here/install-aws-offline.sh" || rc=1
+echo "== aws-check.sh env file parser (offline, fake values)"
+"$here/aws-check-env-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
