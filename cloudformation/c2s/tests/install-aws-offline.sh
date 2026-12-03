@@ -178,6 +178,10 @@ check "no legacy instances: nothing to do" "0 yes" \
 check "install_aws.yaml hook tagged never + tag_legacy_nodes" "never,tag_legacy_nodes" \
   "$(yq -o json '.[0].tasks[] | select(.import_role.tasks_from == "tag_legacy_nodes") | .tags' "$here/../../../playbooks/install_aws.yaml" | jq -r 'join(",")')"
 
+echo "== install_aws.yaml preflight hook (P20)"
+check "preflight is the first role task and runs with every create tag" "install_aws_preflight preflight,security_groups,load_balancers,ec2" \
+  "$(yq -o json '[.[0].tasks[] | select(has("import_role"))][0] | [.import_role.tasks_from, (.tags | join(","))] | join(" ")' "$here/../../../playbooks/install_aws.yaml" | jq -r .)"
+
 echo "== P15: orphaned defaults and commented blocks gone"
 check "no orphaned defaults" 0 "$(grep -cE '^(bootstrap_instance_type|ssh_key_name|subnet|security_group_ids|tag_specs|aws_openshift_hosts):|^#(ip_addr|--user-data)' "$roles/provision_aws/defaults/main.yml")"
 check "no commented ingress blocks" 0 "$(grep -c '^#- name: Ingress' "$roles/provision_aws/tasks/load_balancer.yml")"

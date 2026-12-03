@@ -17,6 +17,18 @@
         executable: '{{ pip_cmd }}'
         extra_args: '--user'
 
+    # P20: read-only checks (VPC, subnets, AMI, instance types, profiles, key pair) before anything is
+    # created. Runs with any of the create tags below; alone: --tags preflight; off: --skip-tags preflight.
+    - name: AWS | Preflight
+      import_role:
+        name: provision_aws
+        tasks_from: install_aws_preflight
+      tags:
+        - preflight
+        - security_groups
+        - load_balancers
+        - ec2
+
     - name: AWS | Create Security Groups
       import_role:
         name: provision_aws

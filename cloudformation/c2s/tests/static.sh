@@ -26,6 +26,7 @@ echo "== yamllint (repo .yamllint)"
   playbooks/roles/provision_aws/tasks/load_balancer.yml \
   playbooks/roles/provision_aws/tasks/create_nodes.yml \
   playbooks/roles/provision_aws/tasks/tag_legacy_nodes.yml \
+  playbooks/roles/provision_aws/tasks/install_aws_preflight.yml \
   playbooks/roles/provision_aws/tasks/bootstrap_complete.yml \
   playbooks/roles/provision_aws/defaults/main.yml \
   playbooks/install_aws.yaml \
@@ -44,6 +45,8 @@ echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (o
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== install_aws.yaml: node plan, asserts, bootstrap removal (offline)"
 "$here/install-aws-offline.sh" || rc=1
+echo "== install_aws.yaml preflight (offline, fake AWS answers)"
+"$here/install-aws-preflight-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
 
