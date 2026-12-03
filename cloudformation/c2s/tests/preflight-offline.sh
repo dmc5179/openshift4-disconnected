@@ -45,6 +45,8 @@ stacks='{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":{"VpcId":"vpc-1
 nostacks='{"results":[{"cloudformation":{}},{"cloudformation":{}}]}'
 ami='{"images":[{"image_id":"ami-0123456789abcdef0","state":"available","name":"rhcos-422-test"}]}'
 vpce='{"service_names":["com.amazonaws.us-east-1.s3","com.amazonaws.us-east-1.ec2","com.amazonaws.us-east-1.elasticloadbalancing"]}'
+# All three instance profiles found (one result per loop item, non-empty list = found).
+profiles='{"results":[{"iam_instance_profiles":[{"instance_profile_name":"openshift4-bootstrap-profile"}]},{"iam_instance_profiles":[{"instance_profile_name":"openshift4-master-profile"}]},{"iam_instance_profiles":[{"instance_profile_name":"openshift4-worker-profile"}]}]}'
 
 run() { # run <name> <expect ok|fail> <extra-vars json>
   local name=$1 expect=$2 vars=$3 out rc
@@ -72,7 +74,8 @@ base() { # base <az json> <offers json> <stacks json> [extra key:value json pair
     \"ocp_cluster_publish\":\"External\",\"external_api_allowed_cidr\":\"203.0.113.0/24\",\"worker_count\":3,
     \"ignition_configs\":\"$work/ign\",\"cf_params_dir\":\"$work/params\",\"cf_template_dir\":\"/t\",
     \"rhcos_ami_id\":\"ami-0123456789abcdef0\",\"cf_bootstrap_ignition_location\":\"s3://b/bootstrap.ign\",
-    \"cf_az_info\":$1,\"cf_offerings\":$2,\"cf_existing\":$3,\"cf_vpce_info\":$vpce,\"cf_ami_info\":$ami${4:+,$4}}"
+    \"cf_az_info\":$1,\"cf_offerings\":$2,\"cf_existing\":$3,\"cf_vpce_info\":$vpce,\"cf_ami_info\":$ami,
+    \"cf_profile_info\":$profiles${4:+,$4}}"
 }
 
 run "external, 4 AZs, all stacks present" ok "$(base "$(azs b a c d)" "$(offers "$(all_offers a b c)")" "$stacks")"
@@ -182,6 +185,64 @@ run "existing VPC: External without public_subnet_ids fails" fail "$(base "$(azs
   "$(byo "$good" '"public_subnet_ids":[]')")" "Check the existing VPC variables"
 run "existing VPC: four private subnets fail" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
   "$(byo "$good" '"private_subnet_ids":["subnet-a","subnet-b","subnet-c","subnet-f"]')")" "Check the existing VPC variables"
+
+# A30: existing security groups, no 03 stack. Fake answers for the security group and profile lookups.
+sgvars='"cf_existing_security_groups":true,"cf_master_security_group_id":"sg-0aaa1111aaaa1111a","cf_worker_security_group_id":"sg-0bbb2222bbbb2222b"'
+tcprules() { # tcprules 6443 22623 -> JSON array with one tcp rule per port
+  local p out=""
+  for p in "$@"; do out+="{\"ip_protocol\":\"tcp\",\"from_port\":$p,\"to_port\":$p},"; done
+  echo "[${out%,}]"
+}
+fakesg() { # fakesg <id> <vpc> <rules json>
+  echo "{\"group_id\":\"$1\",\"vpc_id\":\"$2\",\"ip_permissions\":$3}"
+}
+sgpair() { # sgpair <vpc> <master-rules> <worker-rules> -> fake ec2_security_group_info result
+  echo "{\"security_groups\":[$(fakesg sg-0aaa1111aaaa1111a "$1" "$2"),$(fakesg sg-0bbb2222bbbb2222b "$1" "$3")]}"
+}
+full_master="$(tcprules 6443 22623 22)"
+full_worker="$(tcprules 10250 22)"
+
+run "existing security groups" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "$sgvars,\"cf_byo_sgs\":$(sgpair vpc-1 "$full_master" "$full_worker")")"
+check "no 03 parameter file" no "$([ -f "$work/params/t1-security.json" ] && echo yes || echo no)"
+check "04 MasterSecurityGroupId from the variable" sg-0aaa1111aaaa1111a "$(param t1-bootstrap MasterSecurityGroupId)"
+check "05 MasterSecurityGroupId from the variable" sg-0aaa1111aaaa1111a "$(param t1-masters MasterSecurityGroupId)"
+check "06 WorkerSecurityGroupId from the variable" sg-0bbb2222bbbb2222b "$(param t1-worker-0 WorkerSecurityGroupId)"
+check "next steps say 03 is skipped" yes "$(grep -q 'skipped: t1-security (cf_existing_security_groups)' <<<"$last_out" && echo yes || echo no)"
+check "no ingress warning when the rules exist" no "$(grep -q 'no ingress rule covering' <<<"$last_out" && echo yes || echo no)"
+check "no instance profile warning when they exist" no "$(grep -q 'Instance profile(s) not found' <<<"$last_out" && echo yes || echo no)"
+
+run "malformed security group ID fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"cf_existing_security_groups":true,"cf_master_security_group_id":"sg-M","cf_worker_security_group_id":"sg-0bbb2222bbbb2222b"')" \
+  "Check the existing security group variables"
+run "security group not found fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "$sgvars,\"cf_byo_sgs\":{\"security_groups\":[$(fakesg sg-0bbb2222bbbb2222b vpc-1 "$full_worker")]}")" \
+  "Fail on security groups that are missing or in another VPC"
+check "error names the missing group" yes "$(grep -q 'Security groups not found in us-east-1: sg-0aaa1111aaaa1111a' <<<"$last_out" && echo yes || echo no)"
+
+run "existing security groups in the existing VPC" ok "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "$good"),$sgvars,\"cf_byo_sgs\":$(sgpair vpc-0b0 "$full_master" "$full_worker")")"
+check "06 worker-2 keeps the worker group" sg-0bbb2222bbbb2222b "$(param t1-worker-2 WorkerSecurityGroupId)"
+run "existing security groups: group in another VPC fails" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "$good"),$sgvars,\"cf_byo_sgs\":$(sgpair vpc-0ff "$full_master" "$full_worker")")" \
+  "Fail on security groups that are missing or in another VPC"
+check "error names the VPC mismatch" yes "$(grep -q 'Security groups not in vpc-0b0' <<<"$last_out" && echo yes || echo no)"
+
+run "missing 6443 rule only warns" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "$sgvars,\"cf_byo_sgs\":$(sgpair vpc-1 "$(tcprules 22623 22)" "$full_worker")")"
+check "warning names 6443" yes "$(grep -q 'no ingress rule covering TCP 6443' <<<"$last_out" && echo yes || echo no)"
+check "warning doesn't cover 22623" no "$(grep -q 'covering TCP 22623' <<<"$last_out" && echo yes || echo no)"
+run "all-protocol rule covers the kubelet port" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "$sgvars,\"cf_byo_sgs\":{\"security_groups\":[$(fakesg sg-0aaa1111aaaa1111a vpc-1 "$full_master"),$(fakesg sg-0bbb2222bbbb2222b vpc-1 '[{"ip_protocol":"-1"}]')]}")"
+check "no 10250 warning with an all-protocol rule" no "$(grep -q 'covering TCP 10250' <<<"$last_out" && echo yes || echo no)"
+run "missing 10250 rule only warns" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "$sgvars,\"cf_byo_sgs\":$(sgpair vpc-1 "$full_master" "$(tcprules 22)")")"
+check "warning names 10250" yes "$(grep -q 'no ingress rule covering TCP 10250' <<<"$last_out" && echo yes || echo no)"
+
+run "instance profiles not found only warn" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  '"cf_profile_info":{"results":[{"iam_instance_profiles":[]},{"failed":true},{"iam_instance_profiles":[]}]}')"
+check "warning names the missing profiles" yes "$(grep -q 'not found: openshift4-bootstrap-profile, openshift4-master-profile, openshift4-worker-profile' <<<"$last_out" && echo yes || echo no)"
+check "warning says how to fix" yes "$(grep -q 'iam_roles.yaml creates the default names' <<<"$last_out" && echo yes || echo no)"
 
 echo "failures: $fails"
 exit "$fails"
