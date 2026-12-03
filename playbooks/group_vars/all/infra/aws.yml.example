@@ -44,6 +44,10 @@ ec2_key_name: ''
 vpc_id: 'vpc-'
 subnet_id: 'subnet-'
 
+# install_aws.yaml path: private subnets, one per AZ, for the nodes (assigned in turn) and the internal API
+# load balancer. Defaults to [subnet_id].
+#private_subnet_ids: ['subnet-aaaa', 'subnet-bbbb', 'subnet-cccc']
+
 # Only for ocp_cluster_publish: External (install_aws.yaml path): subnets routed to an internet gateway,
 # for the internet-facing API load balancer. In an ISO region they face that partition's network.
 public_subnet_ids: []
@@ -72,7 +76,14 @@ ec2_volume_size_root:
   master: 50
   worker: 50
 
-ec2_iam_role:
-  bootstrap: ''
-  master: ''
-  worker: ''
+# Both paths: instance profiles (must exist; cloudformation/c2s/iam_roles.yaml creates these names), root
+# volume type and IMDS token setting. Defaults shown.
+#aws_instance_profiles:
+#  bootstrap: openshift4-bootstrap-profile
+#  master: openshift4-master-profile
+#  worker: openshift4-worker-profile
+#aws_root_volume_type: gp3
+#aws_metadata_http_tokens: optional        # required for IMDSv2 only
+
+# install_aws.yaml --tags bootstrap_complete: also terminate the bootstrap node (default false).
+#aws_terminate_bootstrap: false

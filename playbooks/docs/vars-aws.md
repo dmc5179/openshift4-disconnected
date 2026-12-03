@@ -15,6 +15,11 @@ variables for publish Internal/External and the CloudFormation path. Defaults ar
 | aws_ignition_url_base | none (required for `install_aws.yaml`) | http(s) URL the `install_aws.yaml` nodes fetch `<role>.ign` from |
 | ec2_instance_type | bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge` | Instance types. `cloudformation_preflight.yaml` checks each is offered in every AZ used. Bootstrap needs 4 vCPU and 16 GB |
 | public_subnet_ids | `[]` | `install_aws.yaml` path, `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
+| aws_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles (from `cloudformation/c2s/iam_roles.yaml`) for both paths: `create_nodes.yml` sets them on the instances, and `cf_instance_profiles` defaults to this |
+| aws_root_volume_type | `gp3` | Root volume type, both paths (`cf_root_volume_type` defaults to this) |
+| aws_metadata_http_tokens | `optional` | IMDS token setting, both paths (`required` for IMDSv2; hop limit 2). `cf_metadata_http_tokens` defaults to this |
+| private_subnet_ids | `[subnet_id]` | `install_aws.yaml` path: private subnets, one per AZ. Node `i` of each role goes to entry `i mod n`; the internal API load balancer uses all of them |
+| aws_terminate_bootstrap | `false` | `install_aws.yaml --tags bootstrap_complete` always removes the bootstrap node from the target groups; `true` also terminates it |
 | vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and the source for in-VPC security group rules on both paths |
 | external_api_allowed_cidr | `''` | Required for External: clients allowed to reach 6443 through the external NLB (03 `ExternalApiAllowedCidr`; master security group on the `install_aws.yaml` path) |
 
@@ -37,9 +42,9 @@ groups after 04 and 05.
 | cf_create_network_acl | `false` | 01 `CreateNetworkAcl` |
 | cf_check_instance_types | `true` | Check instance type offerings; needs the `aws` CLI on the host |
 | cf_bootstrap_ignition_location | `''` | `s3://<bucket>/bootstrap.ign` for 04 |
-| cf_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles from `iam_roles.yaml` |
-| cf_root_volume_type | `gp3` | 05/06 `RootVolumeType` |
-| cf_metadata_http_tokens | `optional` | 04-06 `MetadataHttpTokens` (`required` for IMDSv2) |
+| cf_instance_profiles | `aws_instance_profiles` | 04-06 instance profile names |
+| cf_root_volume_type | `aws_root_volume_type` | 05/06 `RootVolumeType` |
+| cf_metadata_http_tokens | `aws_metadata_http_tokens` | 04-06 `MetadataHttpTokens` (`required` for IMDSv2) |
 | cf_targets_bootstrap_state | `present` | `absent` removes the bootstrap node from the target groups after bootstrap completes |
 
 `ocp_cluster_publish` (in `all.yml`) must match the stacks' `Publish`. The preflight writes it in

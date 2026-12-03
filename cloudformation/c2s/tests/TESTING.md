@@ -3,13 +3,14 @@
 Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
 unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
 
-Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run. The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 (and 04's bootstrap group, A29) rule for rule.
+Nothing here has been deployed yet. Status 2026-12-03: L0 passes (including the `install_aws.yaml` path, `install-aws-offline.sh`); L1r, L1 and L2 not run. `aws-check.sh` runs L0, L1r and L1 from the CLI with credentials from a file (see "CLI runner"). The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 (and 04's bootstrap group, A29) rule for rule.
 
 ## Levels
 
 | Level | What | Where | Tool |
 |---|---|---|---|
-| L0 | cfn-lint against commercial, GovCloud and ISO region specs; yamllint; Ansible syntax; no literal partitions or suffixes; no security groups on NLBs; preflight and parameter-file logic with fake AWS answers | Local, no AWS calls | `tests/static.sh` (runs `tests/preflight-offline.sh`) |
+| L0 | cfn-lint against commercial, GovCloud and ISO region specs; yamllint; Ansible syntax; no literal partitions or suffixes; no security groups on NLBs; preflight and parameter-file logic with fake AWS answers | Local, no AWS calls | `tests/static.sh` (runs the `*-offline.sh` tests and `sg-parity.sh`) |
+| L1r | Read-only calls against a real region, no cost: credentials, preflight (AZs, endpoint services, instance types, RHCOS AMI) and its negative cases, `validate-template`, instance profiles, `run-instances --dry-run` with the `create_nodes.yml` parameters | Commercial, then GovCloud | `tests/aws-check.sh --level read` |
 | L1 | Create 01–03 (and `iam_roles.yaml`) with no instances, check what AWS built, delete | Commercial, then GovCloud | `tests/stack-test.sh <scenario> --region <r> --yes` |
 | L2 | Full UPI install with the templates and playbooks: internal and external | Commercial (GovCloud if possible) | Run book below |
 | L3 | What only an ISO region can show | ISO regions | Not here; see "ISO only" |
@@ -43,7 +44,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T15 | External API reachable through `<id>-ext` from `ExternalApiAllowedCidr`, refused from elsewhere; health checks pass with SG-less NLB (P1, P3) | 02, 03 | L2 | ✓ | | Only "which network is the partition's internet" |
 | T16 | External ingress: router NLB is internet-facing in the `elb`-tagged public subnets. **Link:** IngressController `scope` from `ocp_cluster_publish` ↔ 01 tags | 01, `generate_ignition` | L2 | ✓ | | no |
 | T17 | Internal ingress: router NLB internal, in `internal-elb` subnets | 01, `generate_ignition` | L2 | ✓ | | no |
-| T18 | `install_aws.yaml` path: node groups have the same rules as 03 (master 25, +1 External; worker 22; bootstrap 2), external API NLB internet-facing in `public_subnet_ids`, `worker_count` workers, bootstrap and masters registered in `aint`/`sint` (+`aext`), no Classic ELB (P4, P6, P7, P8) | `provision_aws` | L2 | ✓ | | no |
+| T18 | `install_aws.yaml` path: node groups have the same rules as 03 (master 25, +1 External; worker 22; bootstrap 2), external API NLB internet-facing in `public_subnet_ids`, at least 2 workers, nodes and the internal NLB spread over `private_subnet_ids`, instance profiles, gp3 and IMDS hop limit 2 on every node, bootstrap and masters registered in `aint`/`sint` (+`aext`), `--tags bootstrap_complete` removes the bootstrap from them (and terminates it with `aws_terminate_bootstrap`), no Classic ELB (P4, P6, P7, P8, P11–P15) | `provision_aws` | L2 | ✓ | | no |
 | T19 | Ignition trusts the region CA from `RegionCertificateAuthority`, the only CA in the bootstrap pointer config (B5). Commercial stand-in: serve `bootstrap.ign` over HTTPS from a host in the VPC with a private CA, set `region_ca` to that CA, use an `https://` `cf_bootstrap_ignition_location`; the bootstrap must boot | 04, preflight | L2 | ✓ (mechanism) | | **yes**: which CA ISO S3 presents (the region CA) |
 | T20 | Disconnected behaviour: `EgressMode=none` + mirror registry + endpoints, nothing reaches the commercial internet | 01, `generate_ignition` (mirror, `additionalTrustBundle`) | L2 | ✓ | ✓ | ISO endpoint names in install-config (`serviceEndpoints`) |
 | T21 | Preflight logic: AZ cap/lowering, endpoint and instance type failures, one parameter file per stack and per worker, the same `InfrastructureName` everywhere (B6, B7, B8, C1, A23) | `cloudformation_preflight.yaml` | L0 `preflight-offline.sh` | — | — | no (done locally, passes) |
@@ -56,6 +57,61 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T28 | RHCOS AMI: missing or malformed `rhcos_ami_id` stops the preflight, `generate_ignition` and `create_nodes.yml`; an ID the region doesn't have, or a pending image, fails the preflight before any stack exists. Real region: a commercial AMI ID from another region must fail (P10) | preflight, `generate_ignition`, `provision_aws` | L0 `preflight-offline.sh`, L1 | ✓ | ✓ | Which AMI the customer built |
 | T29 | install-config `serviceEndpoints` per partition from `aws_region` (IAM and Route 53 global per partition, `elasticloadbalancing` name), none for commercial and GovCloud, override list wins (P16) | `generate_ignition` | L0 `generate-ignition-offline.sh` | — | — | **yes**: whether the ISO endpoints answer at those names (checked against the SDK partition data only) |
 | T30 | Region CA and cloud CA workaround offline: `region_ca` required in ISO regions, PEM only, at most 4,096 bytes as a data URL, decodes back to the PEM in 04; `additionalTrustBundle` = `region_ca` + `additional_cas` and stays valid YAML; policy left default; IngressController `Unmanaged` in ISO-F; R1 runs only for ISO partitions `IsSecretRegion()` misses (`us-isof-*`, not `us-iso-west-1` or `us-isob-west-1`) and writes `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (B5, B5a, B5b, C8, R1) | preflight, `generate_ignition` | L0 `preflight-offline.sh`, `generate-ignition-offline.sh` | — | — | Whether ISO-F components then trust the endpoints |
+| T31 | `install_aws.yaml` offline: node plan (names, subnets in turn, security groups, profiles, volume sizes and types, user data), asserts (two workers, subnets, IMDS value, instance counts), `bootstrap_complete.yml` with and without a bootstrap, `cf_*` follow `aws_*`, orphaned defaults gone (P11–P15) | `provision_aws` | L0 `install-aws-offline.sh` | — | — | no |
+| T32 | EC2 accepts the `create_nodes.yml` instance parameters: `run-instances --dry-run` with the RHCOS AMI, gp3 root, IMDS hop limit 2 and the master instance profile in a given subnet (P11) | `provision_aws` | L1r `aws-check.sh --subnet` | ✓ | ✓ | gp3 and the instance types in each ISO region |
+
+## CLI runner (`aws-check.sh`)
+
+Credentials come from a file, by default `secrets/aws.env` relative to the current directory (`--env`
+for another path). It is parsed, not sourced; only these keys are read:
+
+```sh
+AWS_ACCESS_KEY_ID=...
+AWS_SECRET_ACCESS_KEY=...
+AWS_SESSION_TOKEN=...      # temporary credentials only
+AWS_REGION=us-east-1       # or pass --region
+# AWS_PROFILE, AWS_DEFAULT_REGION and AWS_CA_BUNDLE are also accepted
+```
+
+Keep it mode 600 and out of git: the runner warns about group or world read access and refuses a file
+inside a git work tree unless it is ignored (`secrets/` is in this repo's `.gitignore`). It never prints the
+values. Results go to `tests/results/<time>-<region>/` (ignored by git): `summary.txt` plus one log per
+step. At the end it scans that directory for the secret values and fails if it finds one.
+
+| Command | Level | Rows | AWS cost | Run time |
+|---|---|---|---|---|
+| `aws-check.sh --level static` | L0 | T1, T21, T28–T31 and the offline half of T18 | none (no AWS calls, no credentials) | 2 min |
+| `aws-check.sh` (`--level read`) | L0 + L1r | T22–T24, T28 (real region), T32 with `--subnet`, plus `validate-template` for every template | none (read-only; `run-instances --dry-run` launches nothing) | 5 min |
+| `aws-check.sh --level stacks` | L1 dry run | prints the `stack-test.sh` commands | none | 1 min |
+| `aws-check.sh --level stacks --yes` | L1 | T2–T7, T10, T26 (`--scenarios` to pick; `iam` isn't in the default list because it refuses if the fixed role names exist) | interface endpoints and NLBs for minutes per scenario; `internal-nat` adds two NAT gateways. Under US$2 for all five | 30–45 min |
+| `aws-check.sh --level all --yes` | all of the above | | | 45 min |
+
+Options: `--ami` (default: newest `rhcos-4*` x86_64 image from Red Hat's commercial owner account
+531415883065; required in GovCloud and ISO), `--subnet` (enables T32), `--region-ca <pem>` (ISO: sets
+`region_ca` for the preflight and `AWS_CA_BUNDLE` for the CLI).
+
+Permissions L1r needs: `sts:GetCallerIdentity`, `ec2:Describe*`, `cloudformation:ValidateTemplate`,
+`iam:GetInstanceProfile`, and for T32 `ec2:RunInstances` and `iam:PassRole` on the profile's role (the
+dry run checks them without launching). L1 needs CloudFormation, VPC, ELB and (for `iam`) IAM create and
+delete rights.
+
+### Test plan: effort and delegation
+
+The credentials stay with Claude's shell and Dan. Nothing that holds them, and no command that uses them,
+goes to `maas-ask` or OpenCode. What can be delegated is work on the results after the leak scan has
+passed, and offline test code.
+
+| Step | What | Dan's effort | Claude effort | AWS cost | Can be delegated | Acceptance check |
+|---|---|---|---|---|---|---|
+| 1 | L0 (`--level static`) | none | 2 min (done on every change) | none | no (already automatic) | `static.sh` exits 0 |
+| 2 | Write `secrets/aws.env` for a commercial account | 5 min | none | none | no (credentials) | runner prints "read N key(s)" |
+| 3 | L1r commercial: `aws-check.sh` (+ `--subnet` for T32) | approve the run | 10 min run and read | none | `maas-ask` can triage failing logs from `results/` after the leak scan passes | `summary.txt` 0 failed |
+| 4 | L1r GovCloud: same with a GovCloud `aws.env` and `--ami` | 10 min (account, AMI) | 10 min | none | same as 3 | same as 3 |
+| 5 | L1 commercial: `--level stacks`, then `--yes` | approve the spend | 45 min run, 15 min review | under US$2 | `maas-ask`: draft `results/<date>-<region>.md` from the logs | every scenario PASS, no stacks tagged `Purpose=c2s-template-test` left |
+| 6 | L1 GovCloud (T8 `iam` is the important one there) | approve; check no `openshift4-*` roles exist | 45 min | under US$2 | same as 5 | same as 5, T8 ARNs show `aws-us-gov` |
+| 7 | L2 commercial, CloudFormation path, Internal then External (run book) | 1 day: mirror registry, approvals | 1 day of runs and checks | about US$10–30 per day of cluster time | OpenCode worker: turn the run notes into the results file and add any offline test a failure suggests (acceptance: `static.sh`); never the install itself | the T-rows marked L2 pass |
+| 8 | L2 commercial, `install_aws.yaml` path (T18, run book step 6) | half a day | half a day | about US$10–20 | same as 7 | T18 passes |
+| 9 | Optional, 2026-12-04 ISO session (P17): `aws-check.sh --region us-iso-east-1 --region-ca <pem> --ami <customer AMI>` | Dan's call; runs it in the ISO environment | read the summary | none | `maas-ask` triage of the summary (ISO hostnames are fine to send; no credentials) | `summary.txt` |
 
 ## L2 run book (commercial)
 
@@ -64,8 +120,9 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 3. Run "Order" from `../README.md` twice: once with `ocp_cluster_publish: Internal`, once with
    `External` (`ExternalApiAllowedCidr` = the tester's address). Use a commercial RHCOS AMI.
 4. Record for each T-row: pass/fail, the command and its output, in `tests/results/<date>-<region>.md`.
-5. For T14, also run `cloudformation_targets.yaml` once with a deliberately wrong
-   `ocp_cluster_publish` and check it stops before registering anything.
+. For T18, after `openshift-install wait-for bootstrap-complete` on the `install_aws.yaml` path, run
+   `ansible-playbook install_aws.yaml --tags bootstrap_complete` and check the bootstrap is gone from
+   `aint`/`sint` (`aws elbv2 describe-target-health`). Run it again: it must do nothing.
 
 ## ISO only (what stays unverified after L1 and L2)
 

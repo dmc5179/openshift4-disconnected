@@ -44,3 +44,13 @@
         tasks_from: create_nodes
       tags:
         - ec2
+
+    # After `openshift-install wait-for bootstrap-complete`:
+    #   ansible-playbook install_aws.yaml --tags bootstrap_complete [-e aws_terminate_bootstrap=true]
+    - name: AWS | Remove the bootstrap node
+      import_role:
+        name: provision_aws
+        tasks_from: bootstrap_complete
+      tags:
+        - never
+        - bootstrap_complete

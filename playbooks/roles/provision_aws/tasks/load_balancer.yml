@@ -61,45 +61,12 @@
     wait_timeout: 300
     wait: true
 
-#- name: Ingress HTTP Target Group
-#  elb_target_group:
-#    name: "{{ ocp_cluster_name }}-http"
-#    protocol: tcp
-#    port: 80
-#    vpc_id: '{{ vpc_id }}'
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    target_type: instance
-#    stickiness_enabled: false
-#    stickiness_type: 'source_ip'
-#    health_check_protocol: http
-#    health_check_path: /healthz
-#    health_check_port: 1936
-#    health_check_interval: 10
-#    healthy_threshold_count: 2
-#    unhealthy_threshold_count: 2
-#    state: present
-#    wait_timeout: 300
-#    wait: true
-
-#- name: Ingress HTTPS Target Group
-#  elb_target_group:
-#    name: "{{ ocp_cluster_name }}-https"
-#    protocol: tcp
-#    port: 443
-#    vpc_id: '{{ vpc_id }}'
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    target_type: instance
-#    stickiness_enabled: false
-#    stickiness_type: 'source_ip'
-#    health_check_protocol: http
-#    health_check_path: /healthz
-#    health_check_port: 1936
-#    health_check_interval: 10
-#    healthy_threshold_count: 2
-#    unhealthy_threshold_count: 2
-#    state: present
-#    wait_timeout: 300
-#    wait: true
+# One subnet per AZ in private_subnet_ids (P12), so the API stays reachable when an AZ is lost.
+- name: Check the private subnets for the internal load balancer
+  ansible.builtin.assert:
+    that:
+      - private_subnet_ids | length > 0
+    fail_msg: Set private_subnet_ids (or subnet_id), the private subnets for the nodes and the internal API load balancer.
 
 - name: API and MC Internal Load Balancer
   community.aws.elb_network_lb:
@@ -108,8 +75,7 @@
     validate_certs: '{{ aws_ssl_enabled }}'
     purge_listeners: false
     scheme: 'internal'
-    subnets:
-      - '{{ subnet_id }}'
+    subnets: '{{ private_subnet_ids }}'
     listeners:
       - Protocol: TCP
         Port: 6443
@@ -148,51 +114,3 @@
           - Type: forward
             TargetGroupName: "{{ ocp_cluster_name }}-aext"
   when: ( ocp_cluster_publish is match('External') )
-
-#- name: Ingress Load Balancer
-#  community.aws.elb_network_lb:
-#    name: "{{ ocp_cluster_name }}-ingress"
-#    state: present
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    purge_listeners: false
-#    scheme: 'internal'
-#    subnets:
-#      - '{{ subnet_id }}'
-#    listeners:
-#      - Protocol: TCP
-#        Port: 443
-#        DefaultActions:
-#          - Type: forward
-#            TargetGroupName: "{{ ocp_cluster_name }}-https"
-#      - Protocol: TCP
-#        Port: 80
-#        DefaultActions:
-#          - Type: forward
-#            TargetGroupName: "{{ ocp_cluster_name }}-http"
-
-#- name: Ingress Classic Load Balancer
-#  amazon.aws.ec2_elb_lb:
-#    name: "{{ ocp_cluster_name }}-ingress"
-#    state: present
-#    validate_certs: '{{ aws_ssl_enabled }}'
-#    subnets:
-#      - '{{ subnet_id }}'
-#    listeners:
-#      - protocol: tcp
-#        load_balancer_port: 80
-#        instance_port: 80
-#      - protocol: tcp
-#        load_balancer_port: 443
-#        instance_port: 443
-#    health_check:
-#        ping_protocol: http
-#        ping_port: 80
-#        ping_path: "/healthz"
-#        response_timeout: 4
-#        interval: 5
-#        unhealthy_threshold: 2
-#        healthy_threshold: 2
-#    instance_ids:
-#      - ''
-#      - ''
-#      - ''
