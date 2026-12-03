@@ -45,7 +45,12 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
 ```
 
 0. Build or copy the RHCOS AMI into the region and set `rhcos_ami_id`. It is required, with no list
-   or default: ISO regions have no Red Hat published AMI, and AMI IDs differ per region.
+   or default: ISO regions have no Red Hat published AMI, and AMI IDs differ per region. In ISO
+   regions also set `region_ca` to the PEM of the CA that signs the region's AWS endpoints (S3
+   included): it becomes 04's `RegionCertificateAuthority`, the only CA in the bootstrap's Ignition
+   pointer config, so the bootstrap can fetch `bootstrap.ign` from S3. It also goes into
+   `additionalTrustBundle`, with any `additional_cas`. Pass the root certificate only: a CloudFormation
+   parameter value is limited to 4,096 bytes.
 1. `iam_roles.yaml` (once per account; roles are shared across clusters).
 2. `ansible-playbook cloudformation_preflight.yaml` → `<id>-vpc.json`. Create `01_vpc.yaml`.
 3. Run the preflight again → `<id>-infra.json`, `<id>-security.json`. Create `02_cluster_infra.yaml`
@@ -54,7 +59,7 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
    - `api` → `InternalApiLoadBalancerDnsName` for Internal, `ExternalApiLoadBalancerDnsName` (the
      partition's public zone, or the DNS that serves that network) for External.
 4. When DNS works: Ansible `generate_ignition.yaml` (manifests, machine manifest removal, infra ID
-   rewrite, ignition configs). Upload `bootstrap.ign` to `cf_bootstrap_ignition_location`. Then,
+   rewrite, ignition configs; in ISO-F also the cloud CA the installer skips there, see below). Upload `bootstrap.ign` to `cf_bootstrap_ignition_location`. Then,
    within 12 hours:
 5. Run the preflight again → `<id>-bootstrap.json`, `<id>-masters.json`, `<id>-worker-0.json` …
    (one per `worker_count`, at least 2). Create `04_cluster_bootstrap.yaml` and
@@ -67,4 +72,13 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
    compute machines during installation).
 8. After `openshift-install wait-for bootstrap-complete`: rerun step 6 with
    `-e cf_targets_bootstrap_state=absent`, then delete the 04 stack.
-9. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`).
+9. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`). In ISO-F
+   the default IngressController is `dnsManagementPolicy: Unmanaged` (`ingress_dns_management_policy`),
+   because the ingress operator's Route 53 calls fail there, so this record is always yours to make.
+
+ISO-F (`us-isof-*`) and the region CA: the installer copies `additionalTrustBundle` into the
+cloud-provider-config `ca-bundle.pem` and the bootstrap's `/opt/openshift/tls/cloud-ca-cert.pem` only
+for `aws-iso` and `aws-iso-b`. `generate_ignition` does both for `aws-iso-f`, after `create manifests`
+and after `create ignition-configs`, so upload `bootstrap.ign` after the role has finished.
+`additionalTrustBundlePolicy` stays at its default in every region: AWS API clients read the CA from
+`ca-bundle.pem`, and nodes from `user-ca-bundle`, whatever the policy.

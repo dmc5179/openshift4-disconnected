@@ -34,8 +34,8 @@ echo "== preflight and parameter files (offline, fake AWS answers)"
 "$here/preflight-offline.sh" || rc=1
 echo "== install_aws.yaml security group rules match 03"
 "$here/sg-parity.sh" || rc=1
-echo "== install-config amiID and serviceEndpoints per partition (offline)"
-"$here/install-config-offline.sh" || rc=1
+echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (offline)"
+"$here/generate-ignition-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \

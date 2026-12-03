@@ -1,0 +1,28 @@
+---
+# R1 (ISO-F workaround), after create ignition-configs. For aws-iso and aws-iso-b the installer writes
+# additionalTrustBundle to /opt/openshift/tls/cloud-ca-cert.pem on the bootstrap (installer
+# pkg/asset/tls/cloudprovidercabundle.go:41-52), and bootkube passes it to the MCO bootstrap render
+# (--cloud-provider-ca-file). Without it the bootstrap renders node configs without the cloud CA while
+# the cluster's MCO renders them with it (from ca-bundle.pem), so every node gets a second config after
+# install. This adds the file to bootstrap.ign for aws-iso-f, replacing any earlier copy.
+
+- name: Read bootstrap.ign
+  ansible.builtin.slurp:
+    path: "{{ ignition_configs }}/bootstrap.ign"
+  register: bootstrap_ign
+
+- name: Add /opt/openshift/tls/cloud-ca-cert.pem to bootstrap.ign
+  vars:
+    ign: "{{ bootstrap_ign.content | b64decode | from_json }}"
+    ca_file:
+      path: /opt/openshift/tls/cloud-ca-cert.pem
+      mode: 384
+      user: {name: root}
+      overwrite: true
+      contents:
+        source: "data:text/plain;charset=utf-8;base64,{{ (install_trust_bundle ~ '\n') | b64encode }}"
+    files: "{{ (ign.storage.files | default([]) | rejectattr('path', 'eq', ca_file.path) | list) + [ca_file] }}"
+  ansible.builtin.copy:
+    content: "{{ ign | combine({'storage': {'files': files}}, recursive=true) | to_json }}"
+    dest: "{{ ignition_configs }}/bootstrap.ign"
+    mode: '0640'

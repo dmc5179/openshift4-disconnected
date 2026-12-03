@@ -1,0 +1,19 @@
+---
+# R1 (ISO-F workaround), after create manifests. The installer puts additionalTrustBundle into the
+# cloud-provider-config ConfigMap, key ca-bundle.pem, only when IsSecretRegion() is true (aws-iso,
+# aws-iso-b; installer pkg/asset/manifests/cloudproviderconfig.go:104-110). AWS API clients read it from
+# openshift-config-managed/kube-cloud-config, so without it nothing in an ISO-F cluster trusts the
+# region's endpoints. This does the same for aws-iso-f.
+
+- name: Read manifests/cloud-provider-config.yaml
+  ansible.builtin.slurp:
+    path: "{{ ignition_configs }}/manifests/cloud-provider-config.yaml"
+  register: cloud_provider_config_manifest
+
+- name: Add ca-bundle.pem to manifests/cloud-provider-config.yaml
+  vars:
+    cm: "{{ cloud_provider_config_manifest.content | b64decode | from_yaml }}"
+  ansible.builtin.copy:
+    content: "{{ cm | combine({'data': {'ca-bundle.pem': install_trust_bundle ~ '\n'}}, recursive=true) | to_nice_yaml(indent=2) }}"
+    dest: "{{ ignition_configs }}/manifests/cloud-provider-config.yaml"
+    mode: '0644'

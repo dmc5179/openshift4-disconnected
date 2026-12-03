@@ -52,6 +52,11 @@ worker_count: 0
 
 fips_enabled: false
 
+# Optional combined PEM of one or more CAs to add to install-config additionalTrustBundle (any platform;
+# on AWS, region_ca is added as well).
+additional_cas: ''
+#additional_cas: "{{ lookup('ansible.builtin.file', '/path/to/extra-cas.pem') }}"
+
 ocp_cluster_publish: 'External'
 ocp_sdn: 'OpenShiftSDN'
 

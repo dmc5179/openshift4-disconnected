@@ -98,3 +98,25 @@ aws_iso_partitions:
   us-iso-: {partition: aws-iso, suffix: c2s.ic.gov, global_region: us-iso-east-1}
   us-isob-: {partition: aws-iso-b, suffix: sc2s.sgov.gov, global_region: us-isob-east-1}
   us-isof-: {partition: aws-iso-f, suffix: csp.hci.ic.gov, global_region: us-isof-south-1}
+# The ISO partition of aws_region ('aws-iso', 'aws-iso-b', 'aws-iso-f'), or '' outside the ISO partitions.
+aws_iso_partition: >-
+  {{ (aws_iso_partitions.get((aws_region | default('')) | regex_replace('^(us-iso[bf]?-).*$', '\1')) or {}).partition | default('') }}
+
+# Region CA (REGION_CA): PEM of the CA that signs every AWS API endpoint in aws_region, S3 included.
+# Required in the ISO partitions. It goes into additionalTrustBundle here, and is the only CA in the
+# bootstrap's Ignition pointer config (CloudFormation 04 RegionCertificateAuthority).
+region_ca: ''
+# ADDITIONAL_CAS: optional combined PEM of one or more further CAs for additionalTrustBundle (any platform).
+additional_cas: ''
+# install-config additionalTrustBundle: the mirror registry CA (private_registry), region_ca (AWS) and
+# additional_cas. The ISO-F workaround (tasks/aws_isof_cloud_ca_*.yml) copies the same bundle, as the
+# installer does itself for aws-iso and aws-iso-b.
+# Double-quoted so YAML turns \n into a newline before Jinja sees it (in a folded scalar it stays literal).
+install_trust_bundle: "{{ (([slurped_registry_ca_bundle_b64.content | b64decode | trim] if private_registry | bool else [])
+  + ([region_ca | trim] if platform == 'aws' and region_ca | trim | length > 0 else [])
+  + ([additional_cas | trim] if additional_cas | trim | length > 0 else [])) | join('\n') }}"
+
+# Default IngressController DNS policy (Managed or Unmanaged). Unmanaged keeps the ingress operator from
+# calling Route 53 for *.apps; required in ISO-F, where those calls fail (its SDK lacks aws-iso-f). You
+# then create *.apps yourself, which the c2s run book does in every region anyway.
+ingress_dns_management_policy: "{{ 'Unmanaged' if aws_iso_partition == 'aws-iso-f' else 'Managed' }}"

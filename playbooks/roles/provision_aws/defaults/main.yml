@@ -54,6 +54,7 @@ cf_root_volume_type: gp3
 cf_metadata_http_tokens: optional    # or required (IMDSv2)
 rhcos_ami_id: ''                     # required: customer-built RHCOS AMI in this region (both paths)
 cf_bootstrap_ignition_location: ''   # s3://<bucket>/bootstrap.ign (04)
+region_ca: ''                        # PEM of the region CA; required in ISO regions (04 RegionCertificateAuthority)
 cf_instance_profiles:
   bootstrap: openshift4-bootstrap-profile
   master: openshift4-master-profile

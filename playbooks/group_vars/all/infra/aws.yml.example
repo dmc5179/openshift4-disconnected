@@ -15,6 +15,18 @@ aws_ssl_enabled: false
 # preflight checks that the region has it.
 rhcos_ami_id: ''
 
+# Required in ISO regions: PEM of the region CA, the CA that signs every AWS API endpoint in aws_region
+# (S3 included). It is the only CA in the bootstrap's Ignition pointer config (CloudFormation 04
+# RegionCertificateAuthority), so the bootstrap can fetch bootstrap.ign from S3, and it goes into
+# install-config additionalTrustBundle. Root certificate only: as a data URL it must fit CloudFormation's
+# 4,096-byte parameter limit. Leave empty in commercial and GovCloud.
+region_ca: ''
+#region_ca: "{{ lookup('ansible.builtin.file', '/path/to/region-ca.pem') }}"
+
+# Default IngressController DNS policy. Defaults to Unmanaged in ISO-F (the ingress operator's Route 53
+# calls fail there) and Managed elsewhere; *.apps is created by hand either way.
+#ingress_dns_management_policy: Unmanaged
+
 # install-config serviceEndpoints are built from aws_region for every ISO partition (generate_ignition
 # defaults: aws_iso_partitions). Set this only to override them, for example:
 #aws_service_endpoints:

@@ -64,10 +64,14 @@ pullSecret: '{{ slurped_pull_secret_b64.content | b64decode | trim }}'
 sshKey: '{{ slurped_key_b64.content | b64decode | trim }}'
 fips: {{ fips_enabled | bool | lower }}
 publish: {{ ocp_cluster_publish }}
-{% if private_registry or platform == 'vmware' %}
+{# install_trust_bundle (generate_ignition defaults): registry CA, region_ca (AWS) and additional_cas.
+   Certificate lines are indented afterwards by the "Ensure proper spacing" task.
+   additionalTrustBundlePolicy stays at its default: AWS API clients get the region CA from the
+   cloud-provider-config ca-bundle.pem, and nodes from user-ca-bundle, whatever the policy. #}
+{% if install_trust_bundle | length > 0 or platform == 'vmware' %}
 additionalTrustBundle: |
-{% if private_registry %}
-{{ slurped_registry_ca_bundle_b64.content | b64decode | trim }}
+{% if install_trust_bundle | length > 0 %}
+{{ install_trust_bundle }}
 {% endif %}
 {% if platform == 'vmware' %}
 {% if slurped_vcenter_ca_bundle_b64 is defined %}

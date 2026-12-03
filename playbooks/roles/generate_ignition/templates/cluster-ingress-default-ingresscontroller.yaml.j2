@@ -8,6 +8,7 @@ spec:
   endpointPublishingStrategy:
     loadBalancer:
       scope: {{ ocp_cluster_publish }}
+      dnsManagementPolicy: {{ ingress_dns_management_policy }}
       providerParameters:
         type: AWS
         aws:

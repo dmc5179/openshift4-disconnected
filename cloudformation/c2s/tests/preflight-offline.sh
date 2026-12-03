@@ -2,7 +2,7 @@
 # Offline test of playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml and
 # cloudformation_params.yml. The tasks that call AWS (tag aws_api) are skipped and their results
 # supplied as fake data, so this checks the logic only: AZ count, endpoint and instance type
-# checks, the RHCOS AMI checks, and the parameter files. No AWS calls.
+# checks, the RHCOS AMI and region CA checks, and the parameter files. No AWS calls.
 #
 #   cloudformation/c2s/tests/preflight-offline.sh
 set -uo pipefail
@@ -80,7 +80,6 @@ check "01 AvailabilityZoneCount capped at 3" 3 "$(param t1-vpc AvailabilityZoneC
 check "01 Publish lower case" external "$(param t1-vpc Publish)"
 check "02 PublicSubnets set for external" subnet-d,subnet-e,subnet-f "$(param t1-infra PublicSubnets)"
 check "03 ExternalApiAllowedCidr" 203.0.113.0/24 "$(param t1-security ExternalApiAllowedCidr)"
-check "04 CertificateAuthorities from master.ign" "data:text/plain;charset=utf-8;base64,VEVTVENB" "$(param t1-bootstrap CertificateAuthorities)"
 check "05 Master2Subnet" subnet-c "$(param t1-masters Master2Subnet)"
 check "05 IgnitionLocation" https://api-int.c.example.com:22623/config/master "$(param t1-masters IgnitionLocation)"
 check "04/05/06 RhcosAmi from rhcos_ami_id" ami-0123456789abcdef0 "$(cat "$work"/params/t1-{bootstrap,masters,worker-0}.json | jq -r '.[] | select(.ParameterKey == "RhcosAmi") | .ParameterValue' | sort -u)"
@@ -113,6 +112,21 @@ run "AMI unknown in the region fails" fail "$(base "$(azs a b c)" "$(offers "$(a
 check "error says AMIs are per region" yes "$(grep -q 'AMIs are per region' <<<"$last_out" && echo yes || echo no)"
 run "AMI still pending fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
   '"cf_ami_info":{"images":[{"image_id":"ami-0123456789abcdef0","state":"pending"}]}')" "Fail when the RHCOS AMI isn't usable in this region"
+
+# B5a: region CA. The only CA in 04's pointer config; 05/06 keep the cluster root CA.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$work/ca.key" -out "$work/ca.pem" -days 1 -subj '/CN=Test Region CA' 2>/dev/null
+pem=$(jq -Rs . < "$work/ca.pem")
+run "region_ca set" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" "\"region_ca\":$pem")"
+check "04 RegionCertificateAuthority decodes to the PEM" yes \
+  "$(param t1-bootstrap RegionCertificateAuthority | sed 's/^data:text\/plain;charset=utf-8;base64,//' | base64 -d | cmp -s - "$work/ca.pem" && echo yes || echo no)"
+check "04 has no CertificateAuthorities" "" "$(param t1-bootstrap CertificateAuthorities)"
+check "05 keeps the cluster root CA" "data:text/plain;charset=utf-8;base64,VEVTVENB" "$(param t1-masters CertificateAuthorities)"
+run "no region_ca outside ISO" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks")"
+check "04 RegionCertificateAuthority empty" "" "$(param t1-bootstrap RegionCertificateAuthority)"
+run "ISO region without region_ca fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"aws_region":"us-isob-west-1"')" "Check the region CA"
+run "region_ca not a PEM fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"region_ca":"MIIB..."')" "Check the region CA"
+pem3=$(cat "$work/ca.pem" "$work/ca.pem" "$work/ca.pem" | jq -Rs .)
+run "region_ca over 4,096 bytes as a data URL fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" "\"region_ca\":$pem3")" "Check the region CA"
 
 echo "failures: $fails"
 exit "$fails"

@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Offline checks of playbooks/roles/generate_ignition for AWS. No AWS calls, no openshift-install.
+# - install-config.yaml.j2 (then the role's awk step that indents certificates): amiID from rhcos_ami_id;
+#   serviceEndpoints per ISO partition from aws_region (none for commercial and GovCloud; expected
+#   hostnames are the AWS SDK partition data, where iam and route53 are global per partition);
+#   additionalTrustBundle = region_ca + additional_cas (B5b).
+# - cluster-ingress-default-ingresscontroller.yaml.j2: dnsManagementPolicy, Unmanaged in ISO-F (C8).
+# - tasks/aws_isof_cloud_ca_manifest.yml and aws_isof_cloud_ca_bootstrap.yml on fake files (R1).
+set -uo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+role=$(cd "$here/../../../playbooks/roles/generate_ignition" && pwd)
+d=$(mktemp -d); trap 'rm -rf "$d"' EXIT
+fails=0
+b64=$(printf 'x' | base64)
+cat > "$d/p.yml" <<EOF
+- hosts: localhost
+  gather_facts: false
+  vars_files: [$role/defaults/main.yml]
+  tasks:
+    - ansible.builtin.template: {src: $role/templates/install-config.yaml.j2, dest: "$d/raw.yaml"}
+    - ansible.builtin.template: {src: $role/templates/cluster-ingress-default-ingresscontroller.yaml.j2, dest: "$d/ingress.yaml"}
+EOF
+# -e outranks the role defaults loaded with vars_files
+cat > "$d/vars.yml" <<EOF
+platform: aws
+slurped_pull_secret_b64: {content: '$b64'}
+slurped_key_b64: {content: '$b64'}
+private_registry: false
+ocp_base_domain: example.com
+ocp_cluster_name: c
+ocp_cluster_publish: Internal
+cluster_network_cidr: 10.128.0.0/14
+cluster_network_prefix: 23
+service_network_cidr: 172.30.0.0/16
+ocp_sdn: OVNKubernetes
+master_count: 3
+worker_count: 0
+fips_enabled: false
+rhcos_ami_id: ami-0123456789abcdef0
+ignition_configs: $d/ign
+EOF
+lint() { yamllint -d "{extends: default, rules: {line-length: disable, document-start: disable, indentation: {indent-sequences: whatever}}}" "$1" > "$d/lint" || echo "LINT-FAILED"; }
+render() { # render <region> [extra -e json] -> endpoints as "name=url ..." (or "none")
+  ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/p.yml" -e @"$d/vars.yml" \
+    -e aws_region="$1" ${2:+-e "$2"} > "$d/log" 2>&1 || { echo "RENDER-FAILED"; return; }
+  # the role's "Ensure proper spacing of additionalTrustBundle" step
+  awk 'BEGIN{c=0}  /BEGIN CERTIFICATE/{c=1}  {if (c==1) print " ",$0}  {if (c==0) print $0}  /END CERTIFICATE/{c=0}' "$d/raw.yaml" > "$d/out.yaml"
+  lint "$d/out.yaml"; lint "$d/ingress.yaml"
+  yq -o json '.platform.aws.serviceEndpoints // []' "$d/out.yaml" | jq -r 'if length == 0 then "none" else map("\(.name)=\(.url)") | join(" ") end'
+}
+check() { # check <description> <expected> <actual>
+  if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1"; echo "  expected: $2"; echo "  got:      $3"; fails=$((fails + 1)); fi
+}
+iso() { # iso <region> <suffix> <iam host region>
+  echo "ec2=https://ec2.$1.$2 s3=https://s3.$1.$2 elasticloadbalancing=https://elasticloadbalancing.$1.$2 iam=https://iam.$3.$2 route53=https://route53.$2"
+}
+subjects() { # subjects <pem file> -> CNs of every certificate, space separated
+  openssl crl2pkcs7 -nocrl -certfile "$1" | openssl pkcs7 -print_certs -noout | sed -n 's/^subject=.*CN *= *//p' | tr '\n' ' ' | sed 's/ $//'
+}
+dns() { yq '.spec.endpointPublishingStrategy.loadBalancer.dnsManagementPolicy' "$d/ingress.yaml"; }
+
+echo "== serviceEndpoints and amiID (P10, P16)"
+check "us-iso-east-1 (aws-iso)" "$(iso us-iso-east-1 c2s.ic.gov us-iso-east-1)" "$(render us-iso-east-1)"
+check "amiID from rhcos_ami_id" ami-0123456789abcdef0 "$(yq '.platform.aws.amiID' "$d/out.yaml")"
+check "us-iso-west-1: IAM stays in us-iso-east-1" "$(iso us-iso-west-1 c2s.ic.gov us-iso-east-1)" "$(render us-iso-west-1)"
+check "us-isob-east-1 (aws-iso-b)" "$(iso us-isob-east-1 sc2s.sgov.gov us-isob-east-1)" "$(render us-isob-east-1)"
+check "us-isob-west-1" "$(iso us-isob-west-1 sc2s.sgov.gov us-isob-east-1)" "$(render us-isob-west-1)"
+check "us-isof-east-1 (aws-iso-f): IAM in us-isof-south-1" "$(iso us-isof-east-1 csp.hci.ic.gov us-isof-south-1)" "$(render us-isof-east-1)"
+check "us-isof-south-1" "$(iso us-isof-south-1 csp.hci.ic.gov us-isof-south-1)" "$(render us-isof-south-1)"
+check "us-east-1: no serviceEndpoints" none "$(render us-east-1)"
+check "us-gov-west-1: no serviceEndpoints" none "$(render us-gov-west-1)"
+check "aws_service_endpoints overrides" "ec2=https://ec2.custom" \
+  "$(render us-iso-east-1 '{"aws_service_endpoints":[{"name":"ec2","url":"https://ec2.custom"}]}')"
+
+echo "== additionalTrustBundle (B5b)"
+for n in Region Extra1 Extra2; do
+  openssl req -x509 -newkey rsa:2048 -nodes -keyout "$d/$n.key" -out "$d/$n.pem" -days 1 -subj "/CN=Test $n CA" 2>/dev/null
+done
+cat "$d/Extra1.pem" "$d/Extra2.pem" > "$d/extras.pem"
+cas=$(jq -n --rawfile r "$d/Region.pem" --rawfile a "$d/extras.pem" '{region_ca: $r, additional_cas: $a}')
+render us-isob-east-1 "$cas" > /dev/null
+yq '.additionalTrustBundle // ""' "$d/out.yaml" > "$d/bundle.pem"
+check "region_ca + additional_cas, in that order" "Test Region CA Test Extra1 CA Test Extra2 CA" "$(subjects "$d/bundle.pem")"
+check "install-config is valid YAML after the spacing step" "" "$(cat "$d/lint")"
+check "additionalTrustBundlePolicy left at its default" null "$(yq '.additionalTrustBundlePolicy' "$d/out.yaml")"
+render us-east-1 "$(jq -n --rawfile a "$d/extras.pem" '{additional_cas: $a}')" > /dev/null
+yq '.additionalTrustBundle // ""' "$d/out.yaml" > "$d/bundle.pem"
+check "additional_cas alone (commercial)" "Test Extra1 CA Test Extra2 CA" "$(subjects "$d/bundle.pem")"
+render us-east-1 > /dev/null
+check "no CAs: no additionalTrustBundle" null "$(yq '.additionalTrustBundle' "$d/out.yaml")"
+
+echo "== IngressController dnsManagementPolicy (C8)"
+render us-isof-south-1 > /dev/null; check "ISO-F: Unmanaged" Unmanaged "$(dns)"
+render us-iso-east-1 > /dev/null; check "aws-iso: Managed" Managed "$(dns)"
+render us-iso-east-1 '{"ingress_dns_management_policy":"Unmanaged"}' > /dev/null; check "override to Unmanaged" Unmanaged "$(dns)"
+check "ingress manifest is valid YAML" "" "$(cat "$d/lint")"
+
+echo "== ISO-F cloud CA workaround (R1)"
+mkdir -p "$d/ign/manifests"
+cat > "$d/ign/manifests/cloud-provider-config.yaml" <<'EOF'
+apiVersion: v1
+data:
+  config: |
+    [Global]
+kind: ConfigMap
+metadata:
+  creationTimestamp: null
+  name: cloud-provider-config
+  namespace: openshift-config
+EOF
+echo '{"ignition":{"version":"3.2.0"},"storage":{"files":[{"path":"/opt/openshift/tls/cloud-ca-cert.pem","contents":{"source":"data:,old"}},{"path":"/etc/other"}]}}' > "$d/ign/bootstrap.ign"
+cat > "$d/r1.yml" <<EOF
+- hosts: localhost
+  gather_facts: false
+  vars_files: [$role/defaults/main.yml]
+  tasks:
+    - ansible.builtin.include_tasks: $role/tasks/aws_isof_cloud_ca_manifest.yml
+    - ansible.builtin.include_tasks: $role/tasks/aws_isof_cloud_ca_bootstrap.yml
+EOF
+ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/r1.yml" -e @"$d/vars.yml" \
+  -e aws_region=us-isof-south-1 -e "$cas" > "$d/log" 2>&1 || { echo "R1 run failed"; tail -20 "$d/log"; fails=$((fails + 1)); }
+yq '.data."ca-bundle.pem"' "$d/ign/manifests/cloud-provider-config.yaml" > "$d/cpc.pem"
+check "cloud-provider-config ca-bundle.pem = the trust bundle" "Test Region CA Test Extra1 CA Test Extra2 CA" "$(subjects "$d/cpc.pem")"
+check "cloud-provider-config keeps data.config" "[Global]" "$(yq '.data.config' "$d/ign/manifests/cloud-provider-config.yaml")"
+check "bootstrap.ign: one cloud-ca-cert.pem entry, other files kept" "/etc/other /opt/openshift/tls/cloud-ca-cert.pem" \
+  "$(jq -r '[.storage.files[].path] | join(" ")' "$d/ign/bootstrap.ign")"
+jq -r '.storage.files[] | select(.path == "/opt/openshift/tls/cloud-ca-cert.pem") | .contents.source' "$d/ign/bootstrap.ign" \
+  | sed 's/^data:text\/plain;charset=utf-8;base64,//' | base64 -d > "$d/boot.pem"
+check "bootstrap cloud-ca-cert.pem = the trust bundle" "Test Region CA Test Extra1 CA Test Extra2 CA" "$(subjects "$d/boot.pem")"
+check "bootstrap cloud-ca-cert.pem mode 0600" 384 "$(jq '.storage.files[] | select(.path == "/opt/openshift/tls/cloud-ca-cert.pem") | .mode' "$d/ign/bootstrap.ign")"
+
+echo "failures: $fails"
+exit "$fails"

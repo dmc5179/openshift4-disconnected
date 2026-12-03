@@ -21,6 +21,7 @@ Copy the file 'playbooks/group_vars/all/infra/all.yml.example' to 'playbooks/gro
 | master_count                                 | 3                                                   | Number of master nodes                                                           |
 | worker_count                                 | 3                                                   | Number of worker nodes                                                           |
 | fips_enabled                                 | false                                               | Enable FIPS                                                                      |
+| additional_cas                               | ''                                                  | Combined PEM of extra CAs for install-config additionalTrustBundle (see also region_ca in vars-aws.md) |
 | ocp_cluster_publish                          | 'Internal'                                          | Internal or External. Sets install-config publish and the IngressController scope; must match the CloudFormation stacks' Publish (lower case there) |
 | ocp_base_domain                              | 'example.com'                                       | OpenShift base DNS name                                                          |
 | ocp_cluster_name                             | 'caas'                                              | OpenShift cluster name                                                           |

@@ -9,8 +9,9 @@
 #   A23 at least two compute machines.
 #   P10 rhcos_ami_id: required (ISO regions have no Red Hat AMI and no list can know the customer-built
 #       one) and must be an available image in the region.
+#   B5a region_ca: required in ISO regions; as a data URL it must fit a CloudFormation parameter.
 #
-# Sets cf_azs and cf_az_count_effective for cloudformation_params.yml. Makes no changes.
+# Sets cf_azs, cf_az_count_effective and cf_region_ca_url for cloudformation_params.yml. Makes no changes.
 
 - name: Check the cluster variables
   ansible.builtin.assert:
@@ -29,6 +30,26 @@
       cf_egress_mode nat or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
       require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
       copied into this region (ami- followed by 8 or 17 hex digits).
+
+# B5a. The region CA is the only CA in 04's bootstrap Ignition pointer config, so Ignition can fetch
+# bootstrap.ign from S3, which ISO regions sign with that CA. 4,096 bytes is CloudFormation's limit for a
+# parameter value: about one certificate, so pass the root only (servers send their intermediates).
+- name: Build the region CA data URL (04 RegionCertificateAuthority)
+  ansible.builtin.set_fact:
+    # Double-quoted so YAML turns \n into a newline before Jinja sees it (in a folded scalar it stays literal).
+    cf_region_ca_url: "{{ ('data:text/plain;charset=utf-8;base64,' ~ ((region_ca | trim ~ '\n') | b64encode))
+      if region_ca | trim | length > 0 else '' }}"
+
+- name: Check the region CA
+  ansible.builtin.assert:
+    that:
+      - aws_region is not match('^us-iso[bf]?-') or cf_region_ca_url | length > 0
+      - region_ca | trim | length == 0 or '-----BEGIN CERTIFICATE-----' in region_ca
+      - cf_region_ca_url | length <= 4096
+    fail_msg: >-
+      region_ca must be the PEM of the CA that signs the AWS API endpoints in {{ aws_region }} (required in
+      ISO regions: the bootstrap fetches bootstrap.ign from S3 with it). As a data URL it is
+      {{ cf_region_ca_url | length }} bytes; CloudFormation allows 4,096, so pass the root certificate only.
 
 # B7. zone-type keeps out Local Zones and Wavelength Zones; the installer filters the same way.
 - name: Read the region's availability zones

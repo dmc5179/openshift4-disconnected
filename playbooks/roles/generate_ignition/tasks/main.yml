@@ -9,10 +9,26 @@
     that:
       - ocp_cluster_publish in ['Internal', 'External']
       - platform != 'aws' or rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
+      - ingress_dns_management_policy in ['Managed', 'Unmanaged']
     fail_msg: >-
       ocp_cluster_publish must be Internal or External (is '{{ ocp_cluster_publish }}'). On AWS, rhcos_ami_id
       must be the RHCOS AMI in {{ aws_region | default('aws_region') }} (is '{{ rhcos_ami_id }}'): ISO regions have no
-      Red Hat published AMI, so build or copy one into the region.
+      Red Hat published AMI, so build or copy one into the region. ingress_dns_management_policy must be
+      Managed or Unmanaged (is '{{ ingress_dns_management_policy }}').
+  tags:
+    - manifests
+    - install-config
+
+- name: Check the CA inputs
+  ansible.builtin.assert:
+    that:
+      - platform != 'aws' or aws_iso_partition == '' or (region_ca | trim | length > 0)
+      - region_ca | trim | length == 0 or '-----BEGIN CERTIFICATE-----' in region_ca
+      - additional_cas | trim | length == 0 or '-----BEGIN CERTIFICATE-----' in additional_cas
+    fail_msg: >-
+      region_ca (the PEM of the CA that signs the AWS API endpoints in {{ aws_region | default('aws_region') }})
+      is required in the ISO partitions ({{ aws_iso_partition or 'not an ISO region' }}); region_ca and
+      additional_cas must be PEM certificates when set.
   tags:
     - manifests
     - install-config
@@ -194,6 +210,12 @@
   when: platform == 'aws'
   tags:
     - manifests
+
+# R1, ISO-F only: the installer copies additionalTrustBundle into cloud-provider-config for aws-iso and
+# aws-iso-b but not aws-iso-f (IsSecretRegion). Drop when the installer covers aws-iso-f.
+- name: Add the trust bundle to cloud-provider-config (ISO-F)
+  ansible.builtin.include_tasks: aws_isof_cloud_ca_manifest.yml
+  when: platform == 'aws' and aws_iso_partition == 'aws-iso-f'
 
 - name: Set masters to unschedulable
   replace:
@@ -410,6 +432,13 @@
 
 - name: Create ignition configs
   shell: "{{ openshift_install }} create ignition-configs --dir={{ ignition_configs }}"
+  tags:
+    - ignition
+
+# R1, ISO-F only: the bootstrap's /opt/openshift/tls/cloud-ca-cert.pem, also skipped for aws-iso-f.
+- name: Add the trust bundle to the bootstrap cloud CA file (ISO-F)
+  ansible.builtin.include_tasks: aws_isof_cloud_ca_bootstrap.yml
+  when: platform == 'aws' and aws_iso_partition == 'aws-iso-f'
   tags:
     - ignition
 

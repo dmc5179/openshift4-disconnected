@@ -53,15 +53,20 @@ Parameters:
 
   IgnitionLocation:
     Description: >-
-      Location of bootstrap.ign, from the same create ignition-configs run as CertificateAuthorities
-      (for example s3://my-bucket/bootstrap.ign).
+      Location of bootstrap.ign from the same create ignition-configs run (for example
+      s3://my-bucket/bootstrap.ign).
     Type: String
 
-  CertificateAuthorities:
+  RegionCertificateAuthority:
+    AllowedPattern: ^$|^data:[^,]*;base64,[A-Za-z0-9+/]+=*$
+    ConstraintDescription: Empty, or a base64 data URL (data:text/plain;charset=utf-8;base64,...).
+    Default: ""
     Description: >-
-      Base64 encoded certificate authority string to use, such as data:text/plain;charset=utf-8;base64,ABC...xYz==.
-      You should use the value generated when creating the ignition config files using
-      `openshift-install create ignition-configs`.
+      The region CA (the CA that signs the region's AWS API endpoints, S3 included) as a base64 data URL:
+      data:text/plain;charset=utf-8;base64,<base64 of the PEM>. It is the only CA in the bootstrap's Ignition
+      pointer config, so Ignition can fetch IgnitionLocation from S3 over TLS. Required in ISO regions; leave
+      empty where S3 uses a public CA. Use the root certificate only (TLS servers send their intermediates):
+      parameter values are limited to 4,096 bytes.
     Type: String
 
   MetadataHttpTokens:
@@ -88,6 +93,7 @@ Metadata:
       - BootstrapInstanceType
       - BootstrapInstanceProfileName
       - IgnitionLocation
+      - RegionCertificateAuthority
       - MasterSecurityGroupId
     - Label:
         default: "Network Configuration"
@@ -112,8 +118,13 @@ Metadata:
         default: "Bootstrap Instance Profile Name"
       IgnitionLocation:
         default: "Bootstrap Ignition Source"
+      RegionCertificateAuthority:
+        default: "Region CA (data URL)"
       MasterSecurityGroupId:
         default: "Master Security Group ID"
+
+Conditions:
+  HasRegionCa: !Not [!Equals [!Ref RegionCertificateAuthority, ""]]
 
 Resources:
   BootstrapLaunchTemplate:
@@ -157,14 +168,19 @@ Resources:
         - !Ref "BootstrapSecurityGroup"
         - !Ref "MasterSecurityGroupId"
         SubnetId: !Ref "BootstrapSubnet"
+      # Ignition pointer config. The region CA is its only CA (.ignition.security.tls.certificateAuthorities):
+      # Ignition adds it to the system trust before fetching IgnitionLocation, which in ISO regions is S3
+      # signed by the region CA. bootstrap.ign can't carry it: its CAs apply only after it has been fetched.
       UserData:
-        Fn::Base64: !Sub [
-          '{"ignition":{"config":{"merge":[{"source":"${SOURCE}"}]},"security":{"tls":{"certificateAuthorities":[{"source":"${CA_BUNDLE}"}]}},"version":"3.1.0"}}',
-          {
-            SOURCE: !Ref IgnitionLocation,
-            CA_BUNDLE: !Ref CertificateAuthorities
-          }
-        ]
+        Fn::Base64: !If
+        - HasRegionCa
+        - !Sub
+          - '{"ignition":{"config":{"merge":[{"source":"${SOURCE}"}]},"security":{"tls":{"certificateAuthorities":[{"source":"${REGION_CA}"}]}},"version":"3.1.0"}}'
+          - SOURCE: !Ref IgnitionLocation
+            REGION_CA: !Ref RegionCertificateAuthority
+        - !Sub
+          - '{"ignition":{"config":{"merge":[{"source":"${SOURCE}"}]},"version":"3.1.0"}}'
+          - SOURCE: !Ref IgnitionLocation
       Tags:
       - Key: Name
         Value: !Join ["-", [!Ref InfrastructureName, "bootstrap"]]

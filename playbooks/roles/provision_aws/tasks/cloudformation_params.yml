@@ -26,7 +26,7 @@
   register: cf_existing
   tags: [aws_api]
 
-- name: Read the ignition root CA (04-06 CertificateAuthorities)
+- name: Read the ignition root CA (05/06 CertificateAuthorities)
   ansible.builtin.slurp:
     path: '{{ ignition_configs }}/master.ign'
   register: cf_master_ign
@@ -93,8 +93,10 @@
           'ExternalApiAllowedCidr': external_api_allowed_cidr if cf_publish == 'external' else ''}) }}"
       - name: '{{ cf_stack_bootstrap }}'
         template: 04_cluster_bootstrap.yaml
-        ready: "{{ 'yes' if cf_nodes_ready == 'yes' and cf_bootstrap_ignition_location | length > 0 else 'no' }}"
-        pending: 'needs stacks {{ cf_stack_vpc }} and {{ cf_stack_security }}, {{ ignition_configs }}/master.ign, rhcos_ami_id and cf_bootstrap_ignition_location'
+        ready: >-
+          {{ 'yes' if (cf_private | length > 0 and cf_sec | length > 0 and rhcos_ami_id | length > 0
+                       and cf_bootstrap_ignition_location | length > 0) else 'no' }}
+        pending: 'needs stacks {{ cf_stack_vpc }} and {{ cf_stack_security }}, rhcos_ami_id and cf_bootstrap_ignition_location'
         params: "{{ common | combine({
           'RhcosAmi': rhcos_ami_id,
           'BootstrapInstanceType': ec2_instance_type.bootstrap,
@@ -104,7 +106,7 @@
           'MasterSecurityGroupId': cf_sec.MasterSecurityGroupId | default(''),
           'VpcId': cf_vpc.VpcId | default(''),
           'IgnitionLocation': cf_bootstrap_ignition_location,
-          'CertificateAuthorities': cf_ca,
+          'RegionCertificateAuthority': cf_region_ca_url,
           'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
       - name: '{{ cf_stack_masters }}'
         template: 05_cluster_master_nodes.yaml
