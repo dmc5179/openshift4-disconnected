@@ -102,6 +102,7 @@
           'BootstrapInstanceType': ec2_instance_type.bootstrap,
           'BootstrapInstanceProfileName': cf_instance_profiles.bootstrap,
           'AllowedBootstrapSshCidr': vpc_cidr,
+          'VpcCidr': vpc_cidr,
           'BootstrapSubnet': cf_private[0] | default(''),
           'MasterSecurityGroupId': cf_sec.MasterSecurityGroupId | default(''),
           'VpcId': cf_vpc.VpcId | default(''),

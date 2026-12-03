@@ -80,6 +80,7 @@ check "01 AvailabilityZoneCount capped at 3" 3 "$(param t1-vpc AvailabilityZoneC
 check "01 Publish lower case" external "$(param t1-vpc Publish)"
 check "02 PublicSubnets set for external" subnet-d,subnet-e,subnet-f "$(param t1-infra PublicSubnets)"
 check "03 ExternalApiAllowedCidr" 203.0.113.0/24 "$(param t1-security ExternalApiAllowedCidr)"
+check "04 VpcCidr (journal gateway source)" 10.0.0.0/16 "$(param t1-bootstrap VpcCidr)"
 check "05 Master2Subnet" subnet-c "$(param t1-masters Master2Subnet)"
 check "05 IgnitionLocation" https://api-int.c.example.com:22623/config/master "$(param t1-masters IgnitionLocation)"
 check "04/05/06 RhcosAmi from rhcos_ami_id" ami-0123456789abcdef0 "$(cat "$work"/params/t1-{bootstrap,masters,worker-0}.json | jq -r '.[] | select(.ParameterKey == "RhcosAmi") | .ParameterValue' | sort -u)"

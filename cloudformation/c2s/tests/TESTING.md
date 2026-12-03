@@ -3,7 +3,7 @@
 Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
 unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
 
-Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run. The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 rule for rule.
+Nothing here has been deployed yet. Status 2026-12-02: L0 passes; L1 and L2 not run. The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 (and 04's bootstrap group, A29) rule for rule.
 
 ## Levels
 

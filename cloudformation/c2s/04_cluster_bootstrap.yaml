@@ -39,6 +39,16 @@ Parameters:
     Default: 10.0.0.0/16
     Type: String
 
+  VpcCidr:
+    AllowedPattern: >-
+      ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/(1[6-9]|2[0-4]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/16-24.
+    Description: >-
+      CIDR block of the VPC (01 VpcCidr). The bootstrap journal gateway (19531, used by
+      openshift-install gather bootstrap) is reachable from here only.
+    Default: 10.0.0.0/16
+    Type: String
+
   BootstrapSubnet:
     Description: The subnet to launch the bootstrap node into (normally a private subnet; the bootstrap gets no public IP).
     Type: AWS::EC2::Subnet::Id
@@ -99,6 +109,7 @@ Metadata:
         default: "Network Configuration"
       Parameters:
       - VpcId
+      - VpcCidr
       - AllowedBootstrapSshCidr
       - BootstrapSubnet
     ParameterLabels:
@@ -106,6 +117,8 @@ Metadata:
         default: "Infrastructure Name"
       VpcId:
         default: "VPC ID"
+      VpcCidr:
+        default: "VPC CIDR"
       AllowedBootstrapSshCidr:
         default: "Allowed SSH Source"
       BootstrapSubnet:
@@ -147,9 +160,9 @@ Resources:
         ToPort: 22
         CidrIp: !Ref AllowedBootstrapSshCidr
       - IpProtocol: tcp
-        ToPort: 19531
         FromPort: 19531
-        CidrIp: 0.0.0.0/0
+        ToPort: 19531
+        CidrIp: !Ref VpcCidr
       VpcId: !Ref VpcId
 
   BootstrapInstance:

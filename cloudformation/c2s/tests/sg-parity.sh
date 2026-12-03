@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Check that the install_aws.yaml path's security group rules
 # (playbooks/roles/provision_aws/templates/security-group-rules.yml.j2) match the CloudFormation
-# path's (03_cluster_security.yaml) rule for rule, for Publish Internal and External. Local only.
+# path's (03_cluster_security.yaml, and 04's bootstrap group) rule for rule, for Publish Internal and External. Local only.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 cf=$here/../03_cluster_security.yaml
@@ -44,4 +44,15 @@ for pub in Internal External; do
     fi
   done
 done
+# Bootstrap group: 04's inline rules (SSH from AllowedBootstrapSshCidr and 19531 from VpcCidr; the
+# preflight passes vpc_cidr for both) against the template's bootstrap list.
+jq -r '.bootstrap[]|[.proto,.from_port,.to_port,(.group_name//"cidr")]|map(tostring)|join(" ")' "$d/rules.json" | sort > "$d/ans"
+yq -o json '.Resources.BootstrapSecurityGroup.Properties.SecurityGroupIngress' "$here/../04_cluster_bootstrap.yaml" \
+  | jq -r '.[]|[.IpProtocol,.FromPort,.ToPort,(if (.CidrIp|IN("VpcCidr","AllowedBootstrapSshCidr")) then "cidr" else .CidrIp end)]|map(tostring)|join(" ")' \
+  | sort > "$d/cf"
+if diff -q "$d/cf" "$d/ans" > /dev/null; then
+  echo "PASS bootstrap: $(wc -l < "$d/ans") rules match 04 (all from the VPC CIDR)"
+else
+  echo "FAIL bootstrap (< 04, > template):"; diff "$d/cf" "$d/ans" || true; rc=1
+fi
 exit $rc
