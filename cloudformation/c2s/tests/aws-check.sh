@@ -33,7 +33,7 @@ ami=""
 ami_owner=531415883065      # Red Hat's RHCOS AMI owner in commercial AWS; pass --ami elsewhere
 subnet=""
 region_ca=""
-scenarios="internal-isolated external-isolated internal-nat nacl negative"
+scenarios="internal-isolated external-isolated internal-nat internal-nat-shared nacl negative"
 yes=false
 
 while [ $# -gt 0 ]; do

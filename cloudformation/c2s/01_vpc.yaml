@@ -58,10 +58,13 @@ Parameters:
   EgressMode:
     AllowedValues:
     - "nat"
+    - "nat-shared"
     - "none"
     Description: >-
       "nat" creates public subnets, an internet gateway, and a NAT gateway with an EIP in each availability zone,
-      and routes the private subnets through them. "none" creates no NAT gateways or EIPs, and no public subnets
+      and routes the private subnets through them. "nat-shared" creates one NAT gateway (in the first public
+      subnet) and one private route table for every private subnet: about a third of the NAT cost, but
+      cross-AZ traffic and one point of failure for egress. "none" creates no NAT gateways or EIPs, and no public subnets
       or internet gateway unless Publish is "external": the private subnets get no default route and reach AWS
       only through the VPC endpoints. The install docs note that NAT gateways are not required for some
       restricted network or proxy scenarios.
@@ -152,7 +155,7 @@ Metadata:
       Publish:
         default: "Internal or External"
       EgressMode:
-        default: "Internet Egress (NAT or none)"
+        default: "Internet Egress (nat, nat-shared or none)"
       CreateEc2Endpoint:
         default: "EC2 Endpoint"
       CreateElbEndpoint:
@@ -167,9 +170,15 @@ Metadata:
 Conditions:
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
-  DoNat: !Equals ['nat', !Ref EgressMode]
-  DoNatAz2: !And [Condition: DoNat, Condition: DoAz2]
-  DoNatAz3: !And [Condition: DoNat, Condition: DoAz3]
+  DoNatPerAz: !Equals ['nat', !Ref EgressMode]
+  DoNatShared: !Equals ['nat-shared', !Ref EgressMode]
+  # NAT1, EIP1 and Route1 exist in both NAT modes; NAT2/3 only with one NAT gateway per AZ.
+  DoNat: !Or [Condition: DoNatPerAz, Condition: DoNatShared]
+  DoNatAz2: !And [Condition: DoNatPerAz, Condition: DoAz2]
+  DoNatAz3: !And [Condition: DoNatPerAz, Condition: DoAz3]
+  # nat-shared: every private subnet uses PrivateRouteTable1, so tables 2 and 3 aren't created.
+  DoPrivateRt2: !And [Condition: DoAz2, !Not [Condition: DoNatShared]]
+  DoPrivateRt3: !And [Condition: DoAz3, !Not [Condition: DoNatShared]]
   DoExternal: !Equals ['external', !Ref Publish]
   # Public subnets and the internet gateway: needed for NAT egress or for external load balancers.
   DoPublic: !Or [Condition: DoNat, Condition: DoExternal]
@@ -322,7 +331,10 @@ Resources:
       VpcId: !Ref VPC
       Tags:
       - Key: "Name"
-        Value: !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
+        Value: !If
+        - DoNatShared
+        - !Join ["-", [!Ref InfrastructureName, "private"]]
+        - !Join ["-", [!Ref InfrastructureName, "private", !Select [0, Fn::GetAZs: !Ref "AWS::Region"]]]
 #      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
 #        Value: owned
 
@@ -384,7 +396,7 @@ Resources:
 
   PrivateRouteTable2:
     Type: "AWS::EC2::RouteTable"
-    Condition: DoAz2
+    Condition: DoPrivateRt2
     Properties:
       VpcId: !Ref VPC
       Tags:
@@ -398,7 +410,7 @@ Resources:
     Condition: DoAz2
     Properties:
       SubnetId: !Ref PrivateSubnet2
-      RouteTableId: !Ref PrivateRouteTable2
+      RouteTableId: !If [DoNatShared, !Ref PrivateRouteTable1, !Ref PrivateRouteTable2]
 
   NAT2:
     DependsOn:
@@ -452,7 +464,7 @@ Resources:
 
   PrivateRouteTable3:
     Type: "AWS::EC2::RouteTable"
-    Condition: DoAz3
+    Condition: DoPrivateRt3
     Properties:
       VpcId: !Ref VPC
       Tags:
@@ -466,7 +478,7 @@ Resources:
     Condition: DoAz3
     Properties:
       SubnetId: !Ref PrivateSubnet3
-      RouteTableId: !Ref PrivateRouteTable3
+      RouteTableId: !If [DoNatShared, !Ref PrivateRouteTable1, !Ref PrivateRouteTable3]
 
   NAT3:
     DependsOn:
@@ -518,8 +530,8 @@ Resources:
       RouteTableIds:
       - !If [DoPublic, !Ref PublicRouteTable, !Ref "AWS::NoValue"]
       - !Ref PrivateRouteTable1
-      - !If [DoAz2, !Ref PrivateRouteTable2, !Ref "AWS::NoValue"]
-      - !If [DoAz3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
+      - !If [DoPrivateRt2, !Ref PrivateRouteTable2, !Ref "AWS::NoValue"]
+      - !If [DoPrivateRt3, !Ref PrivateRouteTable3, !Ref "AWS::NoValue"]
       ServiceName: !Join [".", [!Ref VpcEndpointServicePrefix, !Ref "AWS::Region", "s3"]]
       VpcId: !Ref VPC
 

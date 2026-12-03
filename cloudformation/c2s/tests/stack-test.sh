@@ -11,6 +11,7 @@
 #   internal-isolated   Publish=internal, EgressMode=none, EC2/ELB/STS endpoints (the ISO default shape)
 #   external-isolated   Publish=external, EgressMode=none: public subnets + IGW, no NAT, external NLB
 #   internal-nat        Publish=internal, EgressMode=nat
+#   internal-nat-shared Publish=internal, EgressMode=nat-shared: one NAT gateway, one private route table (A31)
 #   nacl                internal-isolated with CreateNetworkAcl=yes (A22)
 #   negative            Rules: external without PublicSubnets (02) or ExternalApiAllowedCidr (03) must fail
 #   iam                 iam_roles.yaml (fixed openshift4-* names: refuses if they already exist)
@@ -103,8 +104,17 @@ verify() { # verify <publish> <egress>
   vpc=$(out "$id-vpc" VpcId)
   igw=$(aws ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$vpc" --query 'length(InternetGateways)')
   nat=$(aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$vpc" "Name=state,Values=available" --query 'length(NatGateways)')
-  check "internet gateway present" "$([ "$publish" = external ] || [ "$egress" = nat ] && echo 1 || echo 0)" "$igw"
-  check "NAT gateways" "$([ "$egress" = nat ] && echo 2 || echo 0)" "$nat"
+  check "internet gateway present" "$([ "$publish" = external ] || [ "$egress" != none ] && echo 1 || echo 0)" "$igw"
+  check "NAT gateways" "$(case $egress in nat) echo 2 ;; nat-shared) echo 1 ;; *) echo 0 ;; esac)" "$nat"
+  if [ "$egress" = nat-shared ]; then
+    # One private route table (Name <id>-private), both private subnets in it, default route to the NAT gateway.
+    local rts
+    # shellcheck disable=SC2016 # JMESPath literals, not shell
+    rts=$(aws ec2 describe-route-tables --filters "Name=vpc-id,Values=$vpc" "Name=tag:Name,Values=$id-private*" \
+      --query 'RouteTables[].[Tags[?Key==`Name`].Value | [0], length(Associations[?SubnetId != null]), length(Routes[?DestinationCidrBlock==`0.0.0.0/0` && NatGatewayId != null])]' \
+      --output text)
+    check "one private route table: name, subnets, NAT default route" "$id-private 2 1" "$(echo "$rts" | tr '\t' ' ')"
+  fi
   check "private subnets tagged internal-elb" 2 \
     "$(aws ec2 describe-subnets --filters "Name=vpc-id,Values=$vpc" "Name=tag-key,Values=kubernetes.io/role/internal-elb" --query 'length(Subnets)')"
   check "public subnets tagged elb" "$([ "$igw" = 1 ] && echo 2 || echo 0)" \
@@ -143,6 +153,7 @@ case $scenario in
   internal-isolated) vpc_stack internal none; infra_stacks internal; verify internal none ;;
   external-isolated) vpc_stack external none; infra_stacks external; verify external none ;;
   internal-nat) vpc_stack internal nat; infra_stacks internal; verify internal nat ;;
+  internal-nat-shared) vpc_stack internal nat-shared; infra_stacks internal; verify internal nat-shared ;;
   nacl)
     vpc_stack internal none yes; infra_stacks internal; verify internal none
     if $yes; then

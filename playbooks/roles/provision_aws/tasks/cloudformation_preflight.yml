@@ -10,6 +10,9 @@
 #   P10 rhcos_ami_id: required (ISO regions have no Red Hat AMI and no list can know the customer-built
 #       one) and must be an available image in the region.
 #   B5a region_ca: required in ISO regions; as a data URL it must fit a CloudFormation parameter.
+#   A32 cf_existing_vpc: no 01 stack; vpc_id and private_subnet_ids (+ public_subnet_ids for External)
+#       are checked instead, and the AZs come from those subnets. B7 and B8 are skipped (01 creates
+#       nothing); the VPC's existing endpoints are reported instead.
 #
 # Sets cf_azs, cf_az_count_effective and cf_region_ca_url for cloudformation_params.yml. Makes no changes.
 
@@ -20,14 +23,14 @@
       - infrastructure_id is match('^[a-z][a-z0-9-]{0,26}$')
       - ocp_cluster_publish in ['Internal', 'External']
       - ocp_cluster_publish == 'Internal' or (external_api_allowed_cidr | length > 0)
-      - cf_egress_mode in ['nat', 'none']
+      - cf_egress_mode in ['nat', 'nat-shared', 'none']
       - (cf_az_count | int) in [1, 2, 3]
       - (worker_count | int) >= 2
       - rhcos_ami_id is defined and rhcos_ami_id is match('^ami-[0-9a-f]{8}([0-9a-f]{9})?$')
     fail_msg: >-
       Needs: infrastructure_id (lower case, letters, digits and hyphens, at most 27 characters);
       ocp_cluster_publish Internal or External, with external_api_allowed_cidr for External;
-      cf_egress_mode nat or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
+      cf_egress_mode nat, nat-shared or none; cf_az_count 1-3; worker_count of at least 2 (the install docs
       require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
       copied into this region (ami- followed by 8 or 17 hex digits).
 
@@ -60,13 +63,103 @@
       zone-type: availability-zone
       state: available
   register: cf_az_info
+  when: not cf_existing_vpc | bool
   tags: [aws_api]
 
 # 01 takes the first AvailabilityZoneCount entries of Fn::GetAZs, which lists AZs in name order.
 - name: Choose the availability zones
+  when: not cf_existing_vpc | bool
   ansible.builtin.set_fact:
     cf_azs: "{{ (cf_az_info.availability_zones | map(attribute='zone_name') | sort)[:([cf_az_count | int, cf_az_info.availability_zones | length] | min)] }}"
     cf_az_count_effective: "{{ [cf_az_count | int, cf_az_info.availability_zones | length] | min }}"
+
+# A32. The VPC and subnets exist already: check them and take the AZs from the private subnets.
+- name: Check an existing VPC and its subnets
+  when: cf_existing_vpc | bool
+  block:
+    - name: Check the existing VPC variables
+      ansible.builtin.assert:
+        that:
+          - vpc_id is match('^vpc-[0-9a-f]+$')
+          - private_subnet_ids | length in [1, 2, 3]
+          - private_subnet_ids | select('match', '^subnet-[0-9a-f]+$') | list | length == private_subnet_ids | length
+          - ocp_cluster_publish == 'Internal' or (public_subnet_ids | default([]) | length > 0)
+        fail_msg: >-
+          cf_existing_vpc needs vpc_id, private_subnet_ids (1-3 subnets, one per AZ) and, for
+          ocp_cluster_publish External, public_subnet_ids.
+
+    - name: Read the existing VPC
+      amazon.aws.ec2_vpc_net_info:
+        vpc_ids: ['{{ vpc_id }}']
+        region: '{{ aws_region }}'
+        validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+      register: cf_byo_vpc
+      tags: [aws_api]
+
+    - name: Read the existing subnets
+      amazon.aws.ec2_vpc_subnet_info:
+        subnet_ids: '{{ private_subnet_ids + (public_subnet_ids | default([]) if ocp_cluster_publish == "External" else []) }}'
+        region: '{{ aws_region }}'
+        validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+      register: cf_byo_subnets
+      tags: [aws_api]
+
+    - name: Read the existing VPC endpoints
+      amazon.aws.ec2_vpc_endpoint_info:
+        filters: {vpc-id: '{{ vpc_id }}'}
+        region: '{{ aws_region }}'
+        validate_certs: '{{ aws_ssl_enabled | default(true) }}'
+      register: cf_byo_endpoints
+      tags: [aws_api]
+
+    - name: Collect the existing network
+      vars:
+        by_id: "{{ cf_byo_subnets.subnets | default([]) | items2dict(key_name='id', value_name='availability_zone') }}"
+      ansible.builtin.set_fact:
+        cf_byo_cidrs: "{{ (cf_byo_vpc.vpcs | default([{}]))[0].cidr_block_association_set | default([])
+                          | selectattr('cidr_block_state.state', 'eq', 'associated') | map(attribute='cidr_block') | list }}"
+        cf_byo_wrong_vpc: "{{ cf_byo_subnets.subnets | default([]) | rejectattr('vpc_id', 'eq', vpc_id) | map(attribute='id') | list }}"
+        cf_byo_missing: "{{ (private_subnet_ids + (public_subnet_ids | default([]) if ocp_cluster_publish == 'External' else []))
+                            | reject('in', by_id.keys() | list) | list }}"
+        cf_azs: "{{ private_subnet_ids | map('extract', by_id) | select('defined') | list }}"
+        cf_az_count_effective: "{{ private_subnet_ids | length }}"
+        # Tag keys contain dots, which selectattr would read as nested attributes.
+        cf_byo_untagged: >-
+          {%- set out = [] -%}
+          {%- for s in cf_byo_subnets.subnets | default([]) if s.id in private_subnet_ids
+                and 'kubernetes.io/role/internal-elb' not in (s.tags | default({})) -%}
+          {%- set _ = out.append(s.id) -%}
+          {%- endfor -%}
+          {{ out }}
+        cf_byo_endpoint_services: "{{ cf_byo_endpoints.vpc_endpoints | default([])
+                                      | selectattr('state', 'in', ['available', 'Available'])
+                                      | map(attribute='service_name') | map('regex_replace', '^.*\\.', '') | list }}"
+
+    - name: Fail on subnets or a VPC CIDR that don't match
+      ansible.builtin.fail:
+        msg: >-
+          {{ ('Subnets not found in ' ~ aws_region ~ ': ' ~ (cf_byo_missing | join(', ')) ~ '. ') if cf_byo_missing else '' }}
+          {{- ('Subnets not in ' ~ vpc_id ~ ': ' ~ (cf_byo_wrong_vpc | join(', ')) ~ '. ') if cf_byo_wrong_vpc else '' }}
+          {{- ('Private subnets share an AZ (' ~ (cf_azs | join(', ')) ~ '): use one per AZ. ') if cf_azs | unique | length != cf_azs | length else '' }}
+          {{- ('vpc_cidr ' ~ vpc_cidr ~ ' is not a CIDR of ' ~ vpc_id ~ ' (' ~ (cf_byo_cidrs | join(', ')) ~ '); the security
+          groups (03, 04) allow cluster traffic from vpc_cidr, so set it to the VPC CIDR.') if vpc_cidr not in cf_byo_cidrs else '' }}
+      when: >-
+        cf_byo_missing | length > 0 or cf_byo_wrong_vpc | length > 0
+        or cf_azs | unique | length != cf_azs | length or vpc_cidr not in cf_byo_cidrs
+
+    # Warnings only: the VPC's owner may route AWS traffic through a NAT or proxy instead of endpoints,
+    # and may not let the installer tag their subnets.
+    - name: Report what the existing VPC lacks
+      ansible.builtin.debug:
+        msg: >-
+          {{ ('No available VPC endpoint for ' ~ (['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | sort | join(', '))
+              ~ ' in ' ~ vpc_id ~ ': the cluster needs another path to those APIs (NAT, proxy). ')
+             if ['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | length > 0 else '' }}
+          {{- ('Private subnets without the kubernetes.io/role/internal-elb tag: ' ~ (cf_byo_untagged | join(', '))
+              ~ ' (the router load balancer picks subnets by that tag).') if cf_byo_untagged | length > 0 else '' }}
+      when: >-
+        ['s3', 'ec2', 'elasticloadbalancing'] | difference(cf_byo_endpoint_services) | length > 0
+        or cf_byo_untagged | length > 0
 
 - name: Fail when the region reports no availability zones
   ansible.builtin.fail:
@@ -78,7 +171,9 @@
     msg: >-
       {{ aws_region }} has {{ cf_az_info.availability_zones | length }} availability zone(s);
       using AvailabilityZoneCount={{ cf_az_count_effective }} instead of {{ cf_az_count }}.
-  when: (cf_az_count_effective | int) < (cf_az_count | int)
+  when:
+    - not cf_existing_vpc | bool
+    - (cf_az_count_effective | int) < (cf_az_count | int)
 
 # B8.
 - name: Read the region's VPC endpoint services
@@ -86,9 +181,11 @@
     region: '{{ aws_region }}'
     validate_certs: '{{ aws_ssl_enabled | default(true) }}'
   register: cf_vpce_info
+  when: not cf_existing_vpc | bool
   tags: [aws_api]
 
 - name: List the endpoint services 01 will create
+  when: not cf_existing_vpc | bool
   ansible.builtin.set_fact:
     cf_endpoint_services: >-
       {{ (['s3']
@@ -104,7 +201,9 @@
       S3 service names the region does offer: {{ cf_vpce_info.service_names | select('search', '\.' ~ aws_region ~ '\.s3$') | list }}
       (if the prefix differs, set cf_vpc_endpoint_service_prefix). To skip an endpoint the VPC already
       has, set cf_create_ec2_endpoint / cf_create_elb_endpoint / cf_create_sts_endpoint to false.
-  when: cf_endpoint_services | difference(cf_vpce_info.service_names) | length > 0
+  when:
+    - not cf_existing_vpc | bool
+    - cf_endpoint_services | difference(cf_vpce_info.service_names) | length > 0
 
 # B6. No amazon.aws module reads instance type offerings, so this uses the aws CLI.
 - name: Read which AZs offer the instance types
@@ -158,5 +257,6 @@
     msg:
       - "RHCOS AMI {{ rhcos_ami_id }}: {{ cf_ami_info.images[0].name | default('(no name)') }}"
       - "Region {{ aws_region }}: AZs {{ cf_azs | join(', ') }} (AvailabilityZoneCount={{ cf_az_count_effective }})"
-      - "Endpoint services present: {{ cf_endpoint_services | join(', ') }}"
+      - "{{ ('Existing VPC ' ~ vpc_id ~ ': no 01 stack; endpoints found: ' ~ (cf_byo_endpoint_services | join(', ') or 'none'))
+           if cf_existing_vpc | bool else 'Endpoint services present: ' ~ (cf_endpoint_services | join(', ')) }}"
       - "Instance types {{ 'offered in every AZ: ' ~ (ec2_instance_type.values() | unique | join(', ')) if cf_check_instance_types | bool else 'not checked' }}"

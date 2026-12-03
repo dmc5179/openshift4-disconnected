@@ -129,5 +129,59 @@ run "region_ca not a PEM fails" fail "$(base "$(azs a b c)" "$(offers "$(all_off
 pem3=$(cat "$work/ca.pem" "$work/ca.pem" "$work/ca.pem" | jq -Rs .)
 run "region_ca over 4,096 bytes as a data URL fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" "\"region_ca\":$pem3")" "Check the region CA"
 
+
+# A31: one NAT gateway for every AZ.
+run "EgressMode nat-shared" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"cf_egress_mode":"nat-shared"')"
+check "01 EgressMode nat-shared" nat-shared "$(param t1-vpc EgressMode)"
+run "unknown EgressMode fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"cf_egress_mode":"proxy"')" "Check the cluster variables"
+
+# A32: existing VPC and subnets, no 01 stack. Fake answers for the VPC, subnet and endpoint lookups.
+secstack='{"results":[{"cloudformation":{}},{"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}}]}'
+subnet() { # subnet <id> <az letter> [vpc] [tagged yes|no]
+  local t='{}'; [ "${4:-yes}" = yes ] && t='{"kubernetes.io/role/internal-elb":"1"}'
+  echo "{\"id\":\"$1\",\"availability_zone\":\"us-east-1$2\",\"vpc_id\":\"${3:-vpc-0b0}\",\"tags\":$t}"
+}
+byo() { # byo <subnets json array> [extra pairs]
+  echo "\"cf_existing_vpc\":true,\"vpc_id\":\"vpc-0b0\",\"private_subnet_ids\":[\"subnet-a\",\"subnet-b\",\"subnet-c\"],
+    \"public_subnet_ids\":[\"subnet-d\",\"subnet-e\"],
+    \"cf_byo_vpc\":{\"vpcs\":[{\"cidr_block_association_set\":[{\"cidr_block\":\"10.0.0.0/16\",\"cidr_block_state\":{\"state\":\"associated\"}}]}]},
+    \"cf_byo_subnets\":{\"subnets\":$1},
+    \"cf_byo_endpoints\":{\"vpc_endpoints\":[{\"service_name\":\"com.amazonaws.us-east-1.s3\",\"state\":\"available\"},
+      {\"service_name\":\"com.amazonaws.us-east-1.ec2\",\"state\":\"available\"},
+      {\"service_name\":\"com.amazonaws.us-east-1.elasticloadbalancing\",\"state\":\"available\"}]}${2:+,$2}"
+}
+good="[$(subnet subnet-a b),$(subnet subnet-b c),$(subnet subnet-c d),$(subnet subnet-d b),$(subnet subnet-e c)]"
+run "existing VPC, external" ok "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" "$(byo "$good")")"
+check "no 01 parameter file" no "$([ -f "$work/params/t1-vpc.json" ] && echo yes || echo no)"
+check "02 VpcId from vpc_id" vpc-0b0 "$(param t1-infra VpcId)"
+check "02 PrivateSubnets from private_subnet_ids" subnet-a,subnet-b,subnet-c "$(param t1-infra PrivateSubnets)"
+check "02 PublicSubnets from public_subnet_ids" subnet-d,subnet-e "$(param t1-infra PublicSubnets)"
+check "03 VpcId" vpc-0b0 "$(param t1-security VpcId)"
+check "05 Master1Subnet" subnet-b "$(param t1-masters Master1Subnet)"
+check "06 worker-2 subnet" subnet-c "$(param t1-worker-2 Subnet)"
+check "next steps say 01 is skipped" yes "$(grep -q 'skipped: t1-vpc (cf_existing_vpc' <<<"$last_out" && echo yes || echo no)"
+check "no warning when endpoints and tags exist" no "$(grep -q 'No available VPC endpoint\|without the kubernetes.io' <<<"$last_out" && echo yes || echo no)"
+run "existing VPC: instance types checked in the subnets' AZs" fail \
+  "$(base "$(azs a b c d)" "$(offers "$(all_offers a b c)")" "$secstack" "$(byo "$good")")" "Fail on instance types missing from an AZ"
+run "existing VPC: missing endpoint and tag only warn" ok "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "[$(subnet subnet-a b),$(subnet subnet-b c x no),$(subnet subnet-c d),$(subnet subnet-d b),$(subnet subnet-e c)]" \
+     '"cf_byo_endpoints":{"vpc_endpoints":[{"service_name":"com.amazonaws.us-east-1.s3","state":"available"}]}' | sed 's/vpc_id\":\"x\"/vpc_id\":\"vpc-0b0\"/')")"
+check "warns about ec2 and elasticloadbalancing endpoints" yes "$(grep -q 'No available VPC endpoint for ec2, elasticloadbalancing in' <<<"$last_out" && echo yes || echo no)"
+check "warns about the untagged subnet" yes "$(grep -q 'internal-elb tag: subnet-b' <<<"$last_out" && echo yes || echo no)"
+run "existing VPC: subnet in another VPC fails" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "[$(subnet subnet-a b),$(subnet subnet-b c vpc-0ff),$(subnet subnet-c d),$(subnet subnet-d b),$(subnet subnet-e c)]")")" "Fail on subnets or a VPC CIDR that don't match"
+check "error names the subnet" yes "$(grep -q 'Subnets not in vpc-0b0: subnet-b' <<<"$last_out" && echo yes || echo no)"
+run "existing VPC: two private subnets in one AZ fail" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "[$(subnet subnet-a b),$(subnet subnet-b b),$(subnet subnet-c d),$(subnet subnet-d b),$(subnet subnet-e c)]")")" "Fail on subnets or a VPC CIDR that don't match"
+run "existing VPC: subnet not found fails" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "[$(subnet subnet-a b),$(subnet subnet-b c),$(subnet subnet-d b),$(subnet subnet-e c)]")")" "Fail on subnets or a VPC CIDR that don't match"
+check "error names the missing subnet" yes "$(grep -q 'Subnets not found in us-east-1: subnet-c' <<<"$last_out" && echo yes || echo no)"
+run "existing VPC: vpc_cidr not the VPC's fails" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "$good" '"vpc_cidr":"10.1.0.0/16"')")" "Fail on subnets or a VPC CIDR that don't match"
+run "existing VPC: External without public_subnet_ids fails" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "$good" '"public_subnet_ids":[]')")" "Check the existing VPC variables"
+run "existing VPC: four private subnets fail" fail "$(base "$(azs a b c d)" "$(offers "$(all_offers b c d)")" "$secstack" \
+  "$(byo "$good" '"private_subnet_ids":["subnet-a","subnet-b","subnet-c","subnet-f"]')")" "Check the existing VPC variables"
+
 echo "failures: $fails"
 exit "$fails"

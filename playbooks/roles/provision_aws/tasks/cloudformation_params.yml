@@ -8,6 +8,9 @@
 # outputs, so run this again after each stage: 01 first, then 02 and 03, then 04-06 once the
 # ignition configs exist. Files whose inputs aren't available yet are listed as pending.
 # Needs cf_azs and cf_az_count_effective from cloudformation_preflight.yml.
+#
+# A32: with cf_existing_vpc there is no 01 stack. VPC and subnets come from vpc_id, private_subnet_ids
+# and public_subnet_ids (checked by the preflight), and no 01 parameter file is written.
 
 - name: Create the parameter directory
   ansible.builtin.file:
@@ -34,7 +37,9 @@
 
 - name: Collect the inputs
   ansible.builtin.set_fact:
-    cf_vpc: "{{ (cf_existing.results[0].cloudformation[cf_stack_vpc] | default({})).stack_outputs | default({}) }}"
+    cf_vpc: >-
+      {{ {'VpcId': vpc_id} if cf_existing_vpc | bool
+         else (cf_existing.results[0].cloudformation[cf_stack_vpc] | default({})).stack_outputs | default({}) }}
     cf_sec: "{{ (cf_existing.results[1].cloudformation[cf_stack_security] | default({})).stack_outputs | default({}) }}"
     cf_ca: >-
       {{ ((cf_master_ign.content | b64decode | from_json).ignition.security.tls.certificateAuthorities[0].source)
@@ -44,8 +49,12 @@
 
 - name: Collect the subnets
   ansible.builtin.set_fact:
-    cf_private: "{{ cf_vpc.PrivateSubnetIds.split(',') if cf_vpc.PrivateSubnetIds is defined else [] }}"
-    cf_public: "{{ cf_vpc.PublicSubnetIds.split(',') if cf_vpc.PublicSubnetIds is defined else [] }}"
+    cf_private: >-
+      {{ private_subnet_ids if cf_existing_vpc | bool
+         else (cf_vpc.PrivateSubnetIds.split(',') if cf_vpc.PrivateSubnetIds is defined else []) }}
+    cf_public: >-
+      {{ public_subnet_ids | default([]) if cf_existing_vpc | bool
+         else (cf_vpc.PublicSubnetIds.split(',') if cf_vpc.PublicSubnetIds is defined else []) }}
 
 - name: Decide which parameter files can be written
   ansible.builtin.set_fact:
@@ -126,7 +135,7 @@
           'RootVolumeType': cf_root_volume_type,
           'MetadataHttpTokens': cf_metadata_http_tokens}) }}"
   ansible.builtin.set_fact:
-    cf_param_sets: "{{ stacks }}"
+    cf_param_sets: "{{ stacks | rejectattr('template', 'eq', '01_vpc.yaml' if cf_existing_vpc | bool else '') | list }}"
 
 # A23: one 06 stack per compute machine, at least two, spread over the private subnets.
 - name: Add a parameter set per compute machine (06)
@@ -166,6 +175,7 @@
           | map('regex_replace', '^(.*)$', 'ready: \1.json') | list)
          + (cf_param_sets | rejectattr('ready', 'equalto', 'yes') | map(attribute='pending') | unique
           | map('regex_replace', '^', 'pending: ') | list)
+         + (['skipped: ' ~ cf_stack_vpc ~ ' (cf_existing_vpc: VPC ' ~ vpc_id ~ ')'] if cf_existing_vpc | bool else [])
          + ['create a stack: aws cloudformation create-stack --region ' ~ aws_region
             ~ ' --stack-name <name> --template-body file://' ~ cf_template_dir ~ '/<template>'
             ~ ' --parameters file://' ~ cf_params_dir ~ '/<name>.json'] }}

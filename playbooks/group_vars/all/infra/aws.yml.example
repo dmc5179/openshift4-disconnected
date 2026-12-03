@@ -44,11 +44,11 @@ ec2_key_name: ''
 vpc_id: 'vpc-'
 subnet_id: 'subnet-'
 
-# install_aws.yaml path: private subnets, one per AZ, for the nodes (assigned in turn) and the internal API
-# load balancer. Defaults to [subnet_id].
+# Private subnets, one per AZ, for the install_aws.yaml path (nodes assigned in turn; the internal API load
+# balancer uses all of them) and for the CloudFormation path with cf_existing_vpc. Defaults to [subnet_id].
 #private_subnet_ids: ['subnet-aaaa', 'subnet-bbbb', 'subnet-cccc']
 
-# Only for ocp_cluster_publish: External (install_aws.yaml path): subnets routed to an internet gateway,
+# Only for ocp_cluster_publish: External (install_aws.yaml path, or cf_existing_vpc): subnets routed to an internet gateway,
 # for the internet-facing API load balancer. In an ISO region they face that partition's network.
 public_subnet_ids: []
 
@@ -58,7 +58,8 @@ public_subnet_ids: []
 infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the generate_ignition rewrite
 #vpc_cidr: 10.0.0.0/16
 #cf_az_count: 3                           # upper bound; lowered to what the region offers
-#cf_egress_mode: none                     # nat or none
+#cf_egress_mode: none                     # nat, nat-shared (one NAT gateway for all AZs) or none
+#cf_existing_vpc: false                   # true: VPC and subnets exist; no 01 stack (uses vpc_id, private_subnet_ids, public_subnet_ids)
 #cf_vpc_endpoint_service_prefix: com.amazonaws
 #cf_create_sts_endpoint: false
 #external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External

@@ -44,7 +44,8 @@ cf_stack_masters: "{{ infrastructure_id }}-masters"
 cf_stack_worker_prefix: "{{ infrastructure_id }}-worker"
 vpc_cidr: 10.0.0.0/16
 cf_az_count: 3                       # upper bound; the preflight lowers it to what the region has
-cf_egress_mode: none                 # nat or none (01 EgressMode)
+cf_egress_mode: none                 # nat, nat-shared (one NAT gateway for all AZs) or none (01 EgressMode)
+cf_existing_vpc: false               # true: no 01 stack; use vpc_id, private_subnet_ids, public_subnet_ids
 cf_vpc_endpoint_service_prefix: com.amazonaws
 cf_create_ec2_endpoint: true
 cf_create_elb_endpoint: true

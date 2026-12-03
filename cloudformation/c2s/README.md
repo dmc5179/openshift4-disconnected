@@ -14,7 +14,7 @@ Templates for a user-provisioned OpenShift cluster in AWS secret and ISO regions
 |---|---|---|---|
 | `publish` in install-config.yaml | Ansible `generate_ignition` (`install-config.yaml.j2`) | `Internal` | `External` |
 | IngressController `scope` | Ansible `generate_ignition` (`cluster-ingress-default-ingresscontroller.yaml.j2`) | internal NLB in the private subnets (`kubernetes.io/role/internal-elb`) | internet-facing NLB in the public subnets (`kubernetes.io/role/elb`, 01) |
-| Public subnets, internet gateway | 01 `Publish` | only with `EgressMode=nat` | always |
+| Public subnets, internet gateway | 01 `Publish` | only with `EgressMode=nat` or `nat-shared` | always |
 | External API NLB `<id>-ext`, target group `<id>-aext` | 02 `Publish`, `PublicSubnets` | none | created |
 | 6443 open to clients outside the VPC | 03 `Publish`, `ExternalApiAllowedCidr` | VPC CIDR only | also `ExternalApiAllowedCidr` |
 | Target registration | Ansible `cloudformation_targets.yaml` | internal API + machine config groups | also the external API group |
@@ -53,6 +53,7 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
    parameter value is limited to 4,096 bytes.
 1. `iam_roles.yaml` (once per account; roles are shared across clusters).
 2. `ansible-playbook cloudformation_preflight.yaml` → `<id>-vpc.json`. Create `01_vpc.yaml`.
+   With an existing VPC (`cf_existing_vpc: true`), skip 01: see "Existing VPC and subnets" below.
 3. Run the preflight again → `<id>-infra.json`, `<id>-security.json`. Create `02_cluster_infra.yaml`
    and `03_cluster_security.yaml`. Request DNS now:
    - `api-int` → `InternalApiLoadBalancerDnsName` (private zone);
@@ -85,3 +86,33 @@ does both, after `create manifests` and after `create ignition-configs`, so uplo
 after the role has finished.
 `additionalTrustBundlePolicy` stays at its default in every region: AWS API clients read the CA from
 `ca-bundle.pem`, and nodes from `user-ca-bundle`, whatever the policy.
+
+## Egress: nat, nat-shared or none
+
+01's `EgressMode` (Ansible `cf_egress_mode`):
+
+| Mode | NAT gateways | Private route tables | Use |
+|---|---|---|---|
+| `none` (Ansible default) | none | one per AZ, no default route | disconnected: AWS APIs only through the VPC endpoints, images from the mirror registry |
+| `nat` | one per AZ, each with an EIP | one per AZ, default route to that AZ's NAT gateway | egress that survives the loss of an AZ |
+| `nat-shared` | one, in the first public subnet | one (`<id>-private`) for every private subnet | about a third of the NAT cost; cross-AZ traffic, and egress stops if that AZ fails |
+
+In an ISO region a NAT gateway reaches the partition's network, not the commercial internet.
+
+## Existing VPC and subnets
+
+When the VPC and subnets already exist (for example, provided by the account owner), set
+`cf_existing_vpc: true` with `vpc_id`, `private_subnet_ids` (1–3, one per AZ) and, for External,
+`public_subnet_ids`. Then:
+
+- no 01 stack: the preflight writes no `<id>-vpc.json`, and 02–06 get the VPC and subnets from those
+  variables;
+- the preflight checks, read-only, that every subnet exists and is in `vpc_id`, that the private subnets
+  are in different AZs, and that `vpc_cidr` is one of the VPC's CIDRs (03 and 04 allow cluster traffic
+  from `vpc_cidr`). Instance types are checked in the subnets' AZs;
+- it warns, without failing, when the VPC has no endpoint for `s3`, `ec2` or `elasticloadbalancing` (the
+  owner may provide a NAT or proxy instead), and when private subnets lack the
+  `kubernetes.io/role/internal-elb` tag that the router's load balancer uses to pick subnets. For External,
+  the public subnets need `kubernetes.io/role/elb`.
+
+01's endpoint, NAT and network ACL settings don't apply: egress and endpoints are the VPC owner's.

@@ -14,11 +14,11 @@ variables for publish Internal/External and the CloudFormation path. Defaults ar
 | ingress_dns_management_policy | `Unmanaged` in ISO-F, else `Managed` | Default IngressController `dnsManagementPolicy`. Unmanaged keeps the ingress operator from calling Route 53 for `*.apps` |
 | aws_ignition_url_base | none (required for `install_aws.yaml`) | http(s) URL the `install_aws.yaml` nodes fetch `<role>.ign` from |
 | ec2_instance_type | bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge` | Instance types. `cloudformation_preflight.yaml` checks each is offered in every AZ used. Bootstrap needs 4 vCPU and 16 GB |
-| public_subnet_ids | `[]` | `install_aws.yaml` path, `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
+| public_subnet_ids | `[]` | `install_aws.yaml` path, or the CloudFormation path with `cf_existing_vpc`; `ocp_cluster_publish: External` only: subnets routed to an internet gateway, for the internet-facing API load balancer. In an ISO region, "internet" is that partition's network |
 | aws_instance_profiles | `openshift4-{bootstrap,master,worker}-profile` | Instance profiles (from `cloudformation/c2s/iam_roles.yaml`) for both paths: `create_nodes.yml` sets them on the instances, and `cf_instance_profiles` defaults to this |
 | aws_root_volume_type | `gp3` | Root volume type, both paths (`cf_root_volume_type` defaults to this) |
 | aws_metadata_http_tokens | `optional` | IMDS token setting, both paths (`required` for IMDSv2; hop limit 2). `cf_metadata_http_tokens` defaults to this |
-| private_subnet_ids | `[subnet_id]` | `install_aws.yaml` path: private subnets, one per AZ. Node `i` of each role goes to entry `i mod n`; the internal API load balancer uses all of them |
+| private_subnet_ids | `[subnet_id]` | Private subnets, one per AZ. `install_aws.yaml` path: node `i` of each role goes to entry `i mod n`; the internal API load balancer uses all of them. CloudFormation path with `cf_existing_vpc`: the subnets for 02–06 |
 | aws_terminate_bootstrap | `false` | `install_aws.yaml --tags bootstrap_complete` always removes the bootstrap node from the target groups; `true` also terminates it |
 | vpc_cidr | `10.0.0.0/16` | VPC CIDR: 01's `VpcCidr`, and the source for in-VPC security group rules on both paths |
 | external_api_allowed_cidr | `''` | Required for External: clients allowed to reach 6443 through the external NLB (03 `ExternalApiAllowedCidr`; master security group on the `install_aws.yaml` path) |
@@ -36,7 +36,8 @@ groups after 04 and 05.
 | cf_stack_vpc, cf_stack_infra, cf_stack_security, cf_stack_bootstrap, cf_stack_masters | `<infrastructure_id>-vpc`, `-infra`, `-security`, `-bootstrap`, `-masters` | Stack names (01, 02, 03, 04, 05) |
 | cf_stack_worker_prefix | `<infrastructure_id>-worker` | 06 stacks are `<prefix>-0` … `<prefix>-<worker_count - 1>` |
 | cf_az_count | `3` | Upper bound for `AvailabilityZoneCount`; the preflight lowers it to what the region offers |
-| cf_egress_mode | `none` | 01 `EgressMode` (`nat` or `none`) |
+| cf_egress_mode | `none` | 01 `EgressMode`: `nat` (one NAT gateway per AZ), `nat-shared` (one NAT gateway and one private route table for all AZs) or `none` |
+| cf_existing_vpc | `false` | `true`: the VPC and subnets exist already. No 01 stack; 02–06 use `vpc_id`, `private_subnet_ids` and `public_subnet_ids`, which the preflight checks (see `cloudformation/c2s/README.md`, "Existing VPC and subnets") |
 | cf_vpc_endpoint_service_prefix | `com.amazonaws` | 01 `VpcEndpointServicePrefix`; the preflight checks `<prefix>.<region>.<service>` exists |
 | cf_create_ec2_endpoint, cf_create_elb_endpoint, cf_create_sts_endpoint | `true`, `true`, `false` | Which interface endpoints 01 creates (and the preflight checks) |
 | cf_create_network_acl | `false` | 01 `CreateNetworkAcl` |
