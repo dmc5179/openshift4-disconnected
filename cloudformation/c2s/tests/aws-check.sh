@@ -197,7 +197,7 @@ run_read() {
   fi
 
   if [ -n "$ami" ]; then
-    if preflight preflight; then ok "preflight passes ($(grep -oE 'AZs [^"]*' "$out/preflight.log" | head -1))"
+    if preflight preflight; then ok "preflight passes ($(grep -oE 'AZs [a-z]{2}-[^"]*' "$out/preflight.log" | head -1))"
     else bad "preflight failed at '$(failed_task preflight)' (see preflight.log)"; fi
     preflight neg-ami -e '{"rhcos_ami_id": "ami-00000000000000000"}'
     [ "$(failed_task neg-ami)" = "Fail when the RHCOS AMI isn't usable in this region" ] \
