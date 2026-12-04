@@ -73,45 +73,84 @@ load_env() {
      && ! git -C "$(dirname "$env_file")" check-ignore -q "$(basename "$env_file")"; then
     echo "$env_file is in a git work tree and not ignored; add it to .gitignore first" >&2; exit 2
   fi
-  # Accepted line forms: KEY=value, export KEY=value, declare -x KEY="value" (export -p output).
+  # Accepted line forms: KEY=value, export KEY=value, declare -x KEY="value" (export -p output), one
+  # assignment per line. Values: unquoted (no spaces), 'single-quoted' or "double-quoted" (\\ \" \$ \`
+  # unescaped as bash does), optionally followed by a # comment. CRLF line endings are fine.
   # Messages name keys and line numbers only, never values or whole lines.
-  local line key val n=0 ln=0 names=()
+  local line key val n=0 ln=0 names=() hint=false pre c
+  local re_dq='^"(([^"\\]|\\.)*)"[[:space:]]*(#.*)?$'
+  local re_sq="^'([^']*)'[[:space:]]*(#.*)?\$"
+  local re_uq='^([^[:space:]"'"'"']*)[[:space:]]*(#.*)?$'
   while IFS= read -r line || [ -n "$line" ]; do
     ln=$((ln + 1))
+    line=${line%$'\r'}
     line=${line#"${line%%[![:space:]]*}"}
     [[ $line =~ ^(#|$) ]] && continue
+    [[ $line =~ ^\[.*\]$ ]] && hint=true
     if [[ $line =~ ^declare[[:space:]]+-[A-Za-z]+[[:space:]]+(.*)$ ]]; then line=${BASH_REMATCH[1]}
     elif [[ $line =~ ^export[[:space:]]+(.*)$ ]]; then line=${BASH_REMATCH[1]}; fi
     if [[ ! $line =~ ^([A-Za-z_][A-Za-z0-9_]*)=(.*)$ ]]; then
       echo "ignoring line $ln of $env_file (not KEY=value)" >&2; continue
     fi
     key=${BASH_REMATCH[1]}; val=${BASH_REMATCH[2]}
-    if [[ $val =~ ^\"(.*)\"$ ]] || [[ $val =~ ^\'(.*)\'$ ]]; then val=${BASH_REMATCH[1]}; fi
+    if [[ $val =~ $re_dq ]]; then
+      val=${BASH_REMATCH[1]} c=""
+      while [[ $val =~ ^([^\\]*)\\(.)(.*)$ ]]; do
+        pre=${BASH_REMATCH[1]}
+        # shellcheck disable=SC1003 # '\' is a backslash pattern, not an escaped quote
+        case ${BASH_REMATCH[2]} in '\'|'"'|'$'|'`') c+="$pre${BASH_REMATCH[2]}" ;; *) c+="$pre\\${BASH_REMATCH[2]}" ;; esac
+        val=${BASH_REMATCH[3]}
+      done
+      val=$c$val
+    elif [[ $val =~ $re_sq ]] || [[ $val =~ $re_uq ]]; then val=${BASH_REMATCH[1]}
+    else
+      echo "ignoring line $ln of $env_file (key $key: unbalanced quotes, a space in an unquoted value, or more than one assignment)" >&2
+      continue
+    fi
     case $key in
       AWS_ACCESS_KEY_ID|AWS_SECRET_ACCESS_KEY|AWS_SESSION_TOKEN|AWS_REGION|AWS_DEFAULT_REGION|AWS_PROFILE|AWS_CA_BUNDLE)
-        export "$key=$val"; n=$((n + 1)); names+=("$key") ;;
-      *) echo "ignoring key $key (line $ln of $env_file)" >&2 ;;
+        export "$key=$val"; n=$((n + 1)); names+=("$key")
+        case $key in AWS_REGION) file_region=$val ;; AWS_DEFAULT_REGION) file_region=${file_region:-$val} ;; esac ;;
+      *) echo "ignoring key $key (line $ln of $env_file)" >&2
+         [[ $key =~ ^(aws_|region$) ]] && hint=true ;;
     esac
   done < "$env_file"
+  $hint && echo "note: $env_file looks like an ~/.aws/credentials (INI) file; use upper-case KEY=value lines instead" >&2
   echo "read $n key(s) from $env_file: ${names[*]:-none} (values not shown)"
-  # values to scan the logs for at the end
-  secrets_list=$(mktemp); chmod 600 "$secrets_list"
-  printf '%s\n' "${AWS_ACCESS_KEY_ID:-}" "${AWS_SECRET_ACCESS_KEY:-}" "${AWS_SESSION_TOKEN:-}" | grep -v '^$' > "$secrets_list" || true
+  # Values to scan the logs for at the end: each credential value of 8 or more characters, and its
+  # whitespace-trimmed form. Shorter values would match ordinary log text.
+  secrets_list=$(mktemp) || { echo "mktemp failed" >&2; exit 2; }
+  chmod 600 "$secrets_list"
+  local k v t
+  for k in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+    v=${!k:-}
+    [ -z "$v" ] && continue
+    t=${v#"${v%%[![:space:]]*}"}; t=${t%"${t##*[![:space:]]}"}
+    if [ ${#t} -lt 8 ]; then echo "note: $k is shorter than 8 characters; the results aren't scanned for it" >&2; continue; fi
+    printf '%s\n' "$v" >> "$secrets_list"
+    [ "$t" != "$v" ] && printf '%s\n' "$t" >> "$secrets_list"
+  done
+  [ -s "$secrets_list" ] || echo "note: no credential values to scan the results for (AWS_PROFILE or an instance role?)" >&2
 }
 
-region=${region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}
+# Region: --region, else the env file's AWS_REGION / AWS_DEFAULT_REGION, else the caller's environment.
+region_arg=$region
+file_region=""
 secrets_list=""
-if $check_env; then load_env; rm -f "$secrets_list"; exit 0; fi
+# shellcheck disable=SC2329 # called by the traps
+cleanup() { [ -n "$secrets_list" ] && rm -f "$secrets_list"; }
+trap cleanup EXIT
+trap 'cleanup; exit 130' INT TERM
+if $check_env; then load_env; exit 0; fi
 if [ "$level" != static ]; then
   load_env
-  region=${region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}
+  region=${region_arg:-${file_region:-${AWS_REGION:-${AWS_DEFAULT_REGION:-}}}}
   [ -n "$region" ] || { echo "no region: set AWS_REGION in $env_file or pass --region" >&2; exit 2; }
+  [[ $region =~ ^[a-z]{2}(-[a-z]+)+-[0-9]+$ ]] || { echo "region '$region' isn't a region name (like us-east-1 or us-iso-east-1)" >&2; exit 2; }
   export AWS_REGION=$region AWS_DEFAULT_REGION=$region AWS_PAGER=""
 fi
 out="$here/results/$(date +%Y%m%d-%H%M%S)-${region:-offline}"
 mkdir -p "$out"
-cleanup() { [ -n "$secrets_list" ] && rm -f "$secrets_list"; }
-trap cleanup EXIT
 say "== aws-check level=$level region=${region:-none} results=$out"
 
 # ---- L0 ----
