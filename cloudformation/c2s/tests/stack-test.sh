@@ -142,7 +142,15 @@ expect_fail() { # expect_fail <description> <stack> <template> [Key=Value ...]
   for kv in "$@"; do params+=("ParameterKey=${kv%%=*},ParameterValue=${kv#*=}"); done
   if ! $yes; then run aws cloudformation create-stack --stack-name "$stack" --template-body "file://$c2s/$tpl" --parameters "${params[@]}"; return 0; fi
   if aws cloudformation create-stack --stack-name "$stack" --template-body "file://$c2s/$tpl" --parameters "${params[@]}" >/dev/null 2>"$here/.err"; then
-    created+=("$stack"); check "$desc" "rejected" "accepted"
+    # CloudFormation may accept the call and fail the Rule afterwards: the stack rolls back with
+    # "Parameter validation failed: assertion error: <AssertDescription>" in its events.
+    created+=("$stack")
+    aws cloudformation wait stack-create-complete --stack-name "$stack" 2>/dev/null || true
+    # shellcheck disable=SC2016 # JMESPath literals, not shell
+    if aws cloudformation describe-stack-events --stack-name "$stack" \
+         --query 'StackEvents[].ResourceStatusReason' --output text | grep -q 'assertion error'; then
+      check "$desc" rejected rejected
+    else check "$desc" "rejected" "accepted"; fi
   else
     if grep -q ValidationError "$here/.err"; then check "$desc" rejected rejected; else check "$desc" rejected "$(cat "$here/.err")"; fi
   fi

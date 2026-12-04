@@ -3,7 +3,7 @@
 Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
 unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
 
-Nothing here has been deployed yet. Status 2026-12-03: L0 passes (including the `install_aws.yaml` path, `install-aws-offline.sh`); L1r, L1 and L2 not run. `aws-check.sh` runs L0, L1r and L1 from the CLI with credentials from a file (see "CLI runner"). The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 (and 04's bootstrap group, A29) rule for rule.
+Status 2026-12-03, commercial `us-east-2`: L0, L1r (`aws-check.sh`, 15 passed) and L1 pass: the six `stack-test.sh` scenarios, `iam` (T8, T9 commercial half) and `byo-check.sh` (T32, T34, T35, T39; 19 passed). Every test resource was deleted afterwards. GovCloud and L2 not run yet. Note: CloudFormation accepts `create-stack` and then rolls the stack back when a Rule fails ("Parameter validation failed: assertion error: …"), so `stack-test.sh negative` waits and reads the stack events. `aws-check.sh` runs L0, L1r and L1 from the CLI with credentials from a file (see "CLI runner"). The rule parity in T18 is also checked offline: the rendered `security-group-rules.yml.j2` matches 03 (and 04's bootstrap group, A29) rule for rule.
 
 ## Levels
 
