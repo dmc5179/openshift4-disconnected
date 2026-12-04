@@ -30,6 +30,14 @@ Parameters:
     Type: AWS::EC2::KeyPair::KeyName
     Description: Name of RSA key for EC2 access for testing and troubleshooting.
 
+  BastionSshCidr:
+    Type: String
+    Description: >-
+      Clients allowed to SSH to the bastion (port 22), for example your workstation's public address as
+      x.x.x.x/32. Required, no default: the bastion is the only host reachable from outside the VPC.
+    AllowedPattern: ^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])/([0-9]|[1-2][0-9]|3[0-2])$
+    ConstraintDescription: CIDR block in the form x.x.x.x/0-32.
+
   OpenShiftVersion:
     Default: "4.19.3"
     Description: OpenShift Version Number
@@ -575,7 +583,7 @@ Resources:
     Properties:
       GroupDescription: Allows SSH connections to the bastion node
       SecurityGroupIngress:
-      - CidrIp: 0.0.0.0/0
+      - CidrIp: !Ref BastionSshCidr
         FromPort: 22
         ToPort: 22
         IpProtocol: tcp
