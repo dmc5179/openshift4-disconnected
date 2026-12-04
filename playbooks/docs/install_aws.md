@@ -37,7 +37,7 @@ instances in the target region, and:
 | Public subnets | Only when `ocp_cluster_publish` is `External`: subnets routed to an internet gateway, for the internet-facing API NLB |
 | Instance profiles | `aws_instance_profiles`, default the `openshift4-{bootstrap,master,worker}-profile` names `cloudformation/c2s/iam_roles.yaml` creates; nothing on this path creates them |
 | EC2 key pair | `ec2_key_name`, must exist in the region |
-| RHCOS AMI | `rhcos_ami_id`, an AMI in the target region. ISO regions have no Red Hat published AMI: build or copy one in (see section 8) |
+| RHCOS AMI | `rhcos_ami_id`, an AMI in the target region. ISO regions have no Red Hat published AMI: build or copy one in with [openshift4-aws-rhcos-ami-import](https://github.com/dmc5179/openshift4-aws-rhcos-ami-import) (see section 8) |
 | Ignition files | `bootstrap.ign`, `master.ign`, `worker.ign` served over http(s) at `aws_ignition_url_base` (section 4, steps 2-3) |
 | Region CA | `region_ca`, the PEM of the CA that signs the region's AWS endpoints, when the ignition URL is `https://` in an ISO region (section 8) |
 
@@ -61,7 +61,7 @@ listed here; the full set, including the CloudFormation `cf_*` variables, is in
 | public_subnet_ids | when `External` | Subnets routed to an internet gateway, for the internet-facing API NLB |
 | external_api_allowed_cidr | when `External` | Clients allowed to reach 6443 through the external NLB; a rule on the master security group |
 | region_ca | ISO region with an `https://` ignition URL | PEM of the region CA; becomes the only CA in the bootstrap's Ignition pointer config (section 8) |
-| aws_ssl_enabled | `true` recommended | TLS verification by the AWS modules and the preflight's `aws` CLI call (`--no-verify-ssl` when `false`). In ISO regions keep it `true` and point `AWS_CA_BUNDLE` at the region CA PEM (section 8); `aws.yml.example` ships `false` |
+| aws_ssl_enabled | `true` recommended | TLS verification by the AWS modules and the preflight's `aws` CLI call (`--no-verify-ssl` when `false`). In ISO regions keep it `true` and point `AWS_CA_BUNDLE` at the region CA PEM (section 8) |
 | ec2_instance_type | no | Defaults: bootstrap `m5.xlarge`, master `m5.xlarge`, worker `m5.2xlarge`; bootstrap needs 4 vCPU and 16 GB |
 | ec2_volume_size_root | no | Root volume size in GB per role, default 50 |
 | aws_instance_profiles | no | Instance profile per role (see prerequisites) |
@@ -213,8 +213,9 @@ For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
   way.
 - **The RHCOS AMI is always customer-built.** ISO regions have no Red Hat published AMI and AMI
   IDs are per region: build or copy one into the region and set `rhcos_ami_id`. There is no list
-  and no default.
+  and no default. [openshift4-aws-rhcos-ami-import](https://github.com/dmc5179/openshift4-aws-rhcos-ami-import) imports the RHCOS VMDK in
+  any partition: `rhcos_ami_id=$(./rhcos_ami.sh --version <rhcos> --bucket <bucket>)`.
 - **TLS to the AWS endpoints.** The region CA signs every AWS endpoint in the region. Export
   `AWS_CA_BUNDLE=<region CA PEM file>` before running the playbook, so boto3 and the `aws` CLI trust
-  it, and keep `aws_ssl_enabled: true`. `aws_ssl_enabled: false` (the `aws.yml.example` value) turns
+  it, and keep `aws_ssl_enabled: true`. `aws_ssl_enabled: false` turns
   verification off instead, which works but trusts any certificate.

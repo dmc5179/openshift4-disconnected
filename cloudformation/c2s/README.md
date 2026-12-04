@@ -44,7 +44,7 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
   --parameters file://<cf_params_dir>/<stack>.json [--capabilities CAPABILITY_NAMED_IAM]
 ```
 
-0. Build or copy the RHCOS AMI into the region and set `rhcos_ami_id`. It is required, with no list
+0. Build or copy the RHCOS AMI into the region and set `rhcos_ami_id`. [openshift4-aws-rhcos-ami-import](https://github.com/dmc5179/openshift4-aws-rhcos-ami-import) imports the RHCOS VMDK as an AMI in any partition and prints the ID. It is required, with no list
    or default: ISO regions have no Red Hat published AMI, and AMI IDs differ per region. In ISO
    regions also set `region_ca` to the PEM of the CA that signs the region's AWS endpoints (S3
    included): it becomes 04's `RegionCertificateAuthority`, the only CA in the bootstrap's Ignition

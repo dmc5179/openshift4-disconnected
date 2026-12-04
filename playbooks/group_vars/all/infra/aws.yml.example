@@ -7,7 +7,10 @@ mtu: 9000
 # aws_region: 'us-east-1'  # commercial; the us-iso-east-1 value below is the one in effect
 
 aws_region: 'us-iso-east-1'
-aws_ssl_enabled: false
+# TLS verification for the AWS modules and CLI. Keep it true; in ISO regions export
+# AWS_CA_BUNDLE=<region CA PEM file> before running the playbooks so boto3 and the aws CLI trust the
+# region CA. false turns verification off (trusts any certificate).
+aws_ssl_enabled: true
 
 # Required: the RHCOS AMI in aws_region. ISO regions have no Red Hat published AMI, so build or copy
 # one into the region; AMI IDs differ per region, so there is no list here. Used for install-config

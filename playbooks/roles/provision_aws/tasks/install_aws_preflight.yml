@@ -111,7 +111,8 @@
       rhcos_ami_id {{ rhcos_ami_id }} is not an available image in {{ aws_region }}
       ({{ aws_preflight_ami_info.msg if aws_preflight_ami_info.msg is defined
           else 'state: ' ~ (aws_preflight_ami_info.images | default([]) | map(attribute='state') | join(', ') or 'not found') }}).
-      AMIs are per region: build or copy the RHCOS AMI into {{ aws_region }} and use that ID.
+      AMIs are per region: build or copy the RHCOS AMI into {{ aws_region }} and use that ID
+      (openshift4-aws-rhcos-ami-import imports one: https://github.com/dmc5179/openshift4-aws-rhcos-ami-import).
   when: >-
     aws_preflight_ami_info.images | default([]) | selectattr('state', 'eq', 'available') | list | length != 1
 
