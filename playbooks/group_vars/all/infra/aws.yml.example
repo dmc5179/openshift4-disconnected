@@ -70,6 +70,7 @@ infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack, the gen
 #cf_vpc_endpoint_service_prefix: com.amazonaws
 #cf_create_sts_endpoint: false
 #external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External
+#aws_nlb_security_groups: false           # true: security groups on the API NLBs (02 NlbSecurityGroups); CloudFormation path only, and turning it on for an existing cluster replaces the NLBs
 #cf_bootstrap_ignition_location: 's3://<bucket>/bootstrap.ign'
 #cf_targets_bootstrap_state: present      # absent after bootstrap completes
 

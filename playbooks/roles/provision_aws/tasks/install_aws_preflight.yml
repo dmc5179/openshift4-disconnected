@@ -5,26 +5,41 @@
 # hand and reuses its checks. Every answer is queried from the region rather than assumed, so the
 # same checks work in commercial, GovCloud and every ISO region; only the answers differ.
 #
-#   1.  inputs: rhcos_ami_id, vpc_id, private_subnet_ids (1-3), public_subnet_ids when
+#   1.  aws_nlb_security_groups must be false: the NLBs this path creates with
+#       community.aws.elb_network_lb have no security-group option, so the switch is
+#       CloudFormation-path only (checked first, below: it needs no AWS data).
+#   2.  inputs: rhcos_ami_id, vpc_id, private_subnet_ids (1-3), public_subnet_ids when
 #       ocp_cluster_publish is External (the router's internet-facing load balancer lands there), at
 #       least two workers (A23: the install docs require two compute machines) and ec2_key_name.
-#   2.  VPC and subnets (A32): the VPC and every subnet exist and belong to vpc_id, and the private
+#   3.  VPC and subnets (A32): the VPC and every subnet exist and belong to vpc_id, and the private
 #       subnets are in distinct AZs (P12: create_nodes.yml sends node i to private_subnet_ids
 #       [i mod n], so one subnet per AZ is what puts the control plane one node per AZ).
-#   3.  rhcos_ami_id is an available image in the region (P10: AMIs are per region, and ISO regions
+#   4.  rhcos_ami_id is an available image in the region (P10: AMIs are per region, and ISO regions
 #       have no Red Hat published AMI, so it is always one the customer built or copied).
-#   4.  every type in ec2_instance_type is offered in every private subnet AZ (B6; the same aws CLI
+#   5.  every type in ec2_instance_type is offered in every private subnet AZ (B6; the same aws CLI
 #       describe-instance-type-offerings query as cloudformation_preflight.yml, skipped with
 #       cf_check_instance_types false).
-#   5.  the instance profiles in aws_instance_profiles exist (P11: create_nodes.yml sets
+#   6.  the instance profiles in aws_instance_profiles exist (P11: create_nodes.yml sets
 #       iam_instance_profile on every node and, unlike the CloudFormation path, nothing else here
 #       creates them).
-#   6.  the ec2_key_name key pair exists in the region.
+#   7.  the ec2_key_name key pair exists in the region.
 #
 # Makes no changes. Every AWS call is tagged aws_api (so --skip-tags aws_api runs it offline; the
 # registered results then have to be faked in, as
 # cloudformation/c2s/tests/install-aws-preflight-offline.sh does) and read-only. create_nodes.yml
 # repeats the checks it depends on, so this can be skipped at your own risk.
+
+# NLB security groups are CloudFormation-path only (02 NlbSecurityGroups): this playbook creates the
+# API NLBs with community.aws.elb_network_lb, which has no security-group option, so there is nothing
+# to pass them to. First check, before the input assert: it needs no AWS data, and every later check
+# is wasted when the path itself can't honor the variable.
+- name: Fail when aws_nlb_security_groups is set on the direct path
+  ansible.builtin.fail:
+    msg: >-
+      aws_nlb_security_groups is true, but this playbook (install_aws.yaml) creates the API NLBs with
+      community.aws.elb_network_lb, which has no security-group option; use the CloudFormation path
+      or set aws_nlb_security_groups false.
+  when: aws_nlb_security_groups | bool
 
 - name: Check the install_aws inputs
   ansible.builtin.assert:
