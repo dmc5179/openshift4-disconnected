@@ -109,6 +109,7 @@ run "instance type missing in one AZ fails" fail "$(base "$(azs a b c)" "$(offer
 run "worker_count 1 fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"worker_count":1')" "Check the cluster variables"
 run "external without external_api_allowed_cidr fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"external_api_allowed_cidr":""')" "Check the cluster variables"
 run "upper-case infrastructure_id fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"infrastructure_id":"T1"')" "Check the cluster variables"
+run "NLB security groups with existing security groups fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"aws_nlb_security_groups":true,"cf_existing_security_groups":true')" "Fail when NLB security groups are combined with existing security groups"
 run "rhcos_ami_id missing fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":""')" "Check the cluster variables"
 run "rhcos_ami_id not an AMI ID fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":"rhcos-4.22"')" "Check the cluster variables"
 run "AMI unknown in the region fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \

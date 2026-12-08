@@ -40,6 +40,17 @@
       require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
       copied into this region (ami- followed by 8 or 17 hex digits).
 
+# aws_nlb_security_groups: 03 adds the master rules that admit traffic from the NLB security groups. With
+# cf_existing_security_groups there is no 03 stack, so nothing would add them.
+- name: Fail when NLB security groups are combined with existing security groups
+  ansible.builtin.fail:
+    msg: >-
+      aws_nlb_security_groups needs the 03 stack, which adds the master security group rules for traffic
+      from the NLB security groups; cf_existing_security_groups skips 03. Set one of them false.
+  when:
+    - aws_nlb_security_groups | default(false) | bool
+    - cf_existing_security_groups | bool
+
 # B5a. The region CA is the only CA in 04's bootstrap Ignition pointer config, so Ignition can fetch
 # bootstrap.ign from S3, which ISO regions sign with that CA. 4,096 bytes is CloudFormation's limit for a
 # parameter value: about one certificate, so pass the root only (servers send their intermediates).
