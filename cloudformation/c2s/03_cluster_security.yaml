@@ -41,8 +41,8 @@ Parameters:
     ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
     Description: >-
       Clients allowed to reach the external API (6443) when Publish is "external", for example the admin
-      network on the partition's network, or 0.0.0.0/0. The external NLB has no security groups (ISO NLBs
-      can't take them) and keeps the client IP, so this rule on the control plane nodes is the access control.
+      network on the partition's network, or 0.0.0.0/0. The external NLB has no security groups (this template
+      doesn't use them) and keeps the client IP, so this rule on the control plane nodes is the access control.
       Leave empty for "internal".
     Default: ""
     Type: String

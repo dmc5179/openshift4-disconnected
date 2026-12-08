@@ -197,8 +197,8 @@ The start of the message the play prints, the cause, and the fix:
 
 For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
 
-- **NLBs take no security groups.** None of the load balancers here has one (ISO-region NLBs
-  cannot take them), so access to 6443 and 22623 is controlled on the node security groups. The NLB passes the
+- **The NLBs have no security groups.** None of the load balancers here has one (a design choice;
+  ISO-region NLBs do accept them), so access to 6443 and 22623 is controlled on the node security groups. The NLB passes the
   client's IP through to instance targets, so the external 6443 rule on the master group can be
   scoped to `external_api_allowed_cidr`.
 - **`region_ca` is the only CA the bootstrap gets.** When `aws_ignition_url_base` is `https://` in

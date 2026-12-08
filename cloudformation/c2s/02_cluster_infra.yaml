@@ -94,8 +94,8 @@ Conditions:
 
 Resources:
 
-  # No SecurityGroups on any NLB here, in any partition: ISO-region NLBs can't take them (verified in
-  # us-iso-east-1, assumed for every ISO region), and one design keeps the template the same everywhere.
+  # No SecurityGroups on any NLB here, in any partition: one design keeps the template the same everywhere.
+  # NLBs in every partition, ISO included, accept security groups; this template just doesn't use them.
   # An NLB without security groups keeps the client IP, so access to 6443 is controlled by the master
   # security group in 03 (ExternalApiAllowedCidr).
   ExtApiElb:

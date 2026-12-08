@@ -61,7 +61,7 @@ echo "== no SecurityGroups on load balancers"
 if awk '/Type: AWS::ElasticLoadBalancingV2::LoadBalancer/{lb=1} /^  [A-Za-z0-9]+:$/{lb=0} lb && /SecurityGroups:/{print FILENAME": "FNR; f=1} END{exit f}' "$c2s"/*.yaml; then
   :
 else
-  echo "an NLB has SecurityGroups; ISO-region NLBs can't take them"
+  echo "an NLB has SecurityGroups; the templates keep NLBs SG-less by design (access control is on the node SGs)"
   rc=1
 fi
 

@@ -24,9 +24,9 @@ internet gateways reach that partition's network, not the commercial internet. E
 cluster no access to commercial endpoints: the mirror registry, ISO endpoints and region CA are
 needed either way.
 
-No NLB here has security groups, in any partition. ISO-region NLBs can't take them (verified in
-`us-iso-east-1`, assumed for every ISO region until proven otherwise). An NLB without security
-groups keeps the client's IP, so access is controlled by the node security groups in 03.
+No NLB here has security groups, in any partition. That is a design choice: NLBs in every
+partition, ISO included, accept security groups (they can only be set when the NLB is created).
+An NLB without security groups keeps the client's IP, so access is controlled by the node security groups in 03.
 
 ## Order
 

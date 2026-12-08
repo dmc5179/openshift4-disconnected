@@ -31,7 +31,7 @@ C = commercial, G = GovCloud. "Link" names the Ansible side that has to agree wi
 | T2 | `EgressMode=none`: no IGW, NAT or EIP; private subnets reach EC2/ELB/STS only through endpoints | 01 | L1 `internal-isolated` | ✓ | ✓ | no |
 | T3 | `Publish=external` + `EgressMode=none`: public subnets and IGW, no NAT (P2) | 01 | L1 `external-isolated` | ✓ | ✓ | no |
 | T4 | Subnet role tags: `internal-elb` on private, `elb` on public (A15, P2) | 01 | L1 | ✓ | ✓ | no |
-| T5 | Internal and external NLBs have **no security groups**, correct scheme (P1) | 02 | L1 | ✓ | ✓ | Behaviour already verified in `us-iso-east-1`; commercial shows the template creates them SG-less |
+| T5 | Internal and external NLBs have **no security groups**, correct scheme (P1) | 02 | L1 | ✓ | ✓ | Design choice, not an ISO limit (ISO NLBs accept SGs); commercial shows the template creates them SG-less |
 | T6 | 6443 from `ExternalApiAllowedCidr` only for external (P1) | 03 | L1 | ✓ | ✓ | no |
 | T7 | Rules reject external without `PublicSubnets` / `ExternalApiAllowedCidr` | 02, 03 | L1 `negative` | ✓ | — | no |
 | T8 | `${AWS::Partition}` in ARNs: bootstrap S3 resource is `arn:aws-us-gov:…` in GovCloud (A18, B3) | iam_roles | L1 `iam` | ✓ | ✓ (the real test) | ISO partition names only |
@@ -141,7 +141,7 @@ passed, and offline test code.
 | Components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (ISO partitions the installer misses: `aws-iso-f` today) | ISO-F only today | R1 |
 | Customer-built RHCOS AMI | Red Hat publishes none for ISO | A6 |
 | Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | B6, B7 |
-| NLBs reject security groups | Verified in `us-iso-east-1`; other ISO regions assumed | P1 |
+| NLBs accept security groups (the templates don't use them) | Every ISO region accepts them (Dan, 2026-12-07); earlier notes said the opposite | P1 |
 | What "external" reaches (the partition's network) and its public DNS | Partition network | P5 |
 | ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | B9, C8 |
 | install-config `serviceEndpoints` hostnames answer (Route 53 and IAM global per partition) | Only ISO partitions have them; L0 checks them against the AWS SDK partition data only. The 2026-12-04 `us-iso-east-1` run covers `aws-iso` | P16 |
