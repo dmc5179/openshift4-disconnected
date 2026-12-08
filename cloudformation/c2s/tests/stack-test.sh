@@ -108,6 +108,11 @@ infra_stacks() { # infra_stacks <publish> [nlb-sg yes|no]
   if [ "$nsg" = yes ]; then
     nsg_params+=(NlbSecurityGroups=yes VpcCidr="$cidr")
     [ "$publish" = external ] && nsg_params+=(ExternalApiAllowedCidr="$test_cidr")
+  fi
+  deploy "$id-infra" 02_cluster_infra.yaml InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="$priv" \
+    Publish="$publish" PublicSubnets="$([ "$publish" = external ] && echo "$pub")" "${nsg_params[@]}"
+  # 03 needs the NLB security group IDs from 02's outputs, so read them only after 02 exists.
+  if [ "$nsg" = yes ]; then
     if $yes; then intsg=$(out "$id-infra" InternalLbSecurityGroupId); else intsg="sg-DRYRUN-int"; fi
     sec_params+=(InternalLbSecurityGroupId="$intsg")
     if [ "$publish" = external ]; then
@@ -115,8 +120,6 @@ infra_stacks() { # infra_stacks <publish> [nlb-sg yes|no]
       sec_params+=(ExternalLbSecurityGroupId="$extsg")
     fi
   fi
-  deploy "$id-infra" 02_cluster_infra.yaml InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="$priv" \
-    Publish="$publish" PublicSubnets="$([ "$publish" = external ] && echo "$pub")" "${nsg_params[@]}"
   deploy "$id-sec" 03_cluster_security.yaml InfrastructureName="$id" VpcId="$vpc" Publish="$publish" \
     ExternalApiAllowedCidr="$([ "$publish" = external ] && echo "$test_cidr")" "${sec_params[@]}"
 }
@@ -208,7 +211,7 @@ case $scenario in
       # shellcheck disable=SC2016 # JMESPath literals, not shell
       check "master SG accepts 6443 from the internal NLB security group" 1 \
         "$(aws ec2 describe-security-groups --group-ids "$(out "$id-sec" MasterSecurityGroupId)" \
-          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].UserIdGroupPairs[?GroupId=='$intsg'])")"
+          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].UserIdGroupPairs[] | [?GroupId=='$intsg'])")"
     fi
     ;;
   nlb-sg-external)
@@ -224,7 +227,7 @@ case $scenario in
       # shellcheck disable=SC2016 # JMESPath literals, not shell
       check "external NLB security group allows 6443 from the test CIDR" 1 \
         "$(aws ec2 describe-security-groups --group-ids "$extsg" \
-          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].IpRanges[?CidrIp=='$test_cidr'])")"
+          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].IpRanges[] | [?CidrIp=='$test_cidr'])")"
     fi
     ;;
   negative)

@@ -415,6 +415,9 @@
     - '{{ ignition_configs }}/manifests/*.yml'
     - '{{ ignition_configs }}/openshift/*.yaml'
     - '{{ ignition_configs }}/openshift/*.yml'
+    # 4.16+: create manifests also writes the Cluster API manifests (cluster-api/), which carry the infra ID.
+    - '{{ ignition_configs }}/cluster-api/*.yaml'
+    - '{{ ignition_configs }}/cluster-api/machines/*.yaml'
     - '{{ ignition_configs }}/.openshift*'
   when: random_infra_id != infrastructure_id
 
