@@ -47,12 +47,58 @@ Parameters:
     Default: "internal"
     Type: String
 
+  NlbSecurityGroups:
+    AllowedValues:
+    - "yes"
+    - "no"
+    Default: "no"
+    Description: >-
+      Attach security groups to the API NLBs. Optional and off by default: with "no" the NLBs are created
+      without security groups, as before, and nothing else in this template changes. Security groups can
+      only be attached when an NLB is created, so switching this on in an existing stack replaces both NLBs
+      and changes their DNS names. With "yes" this stack creates IntApiSecurityGroup (6443/22623 from
+      VpcCidr) and, for Publish external, ExtApiSecurityGroup (6443 from ExternalApiAllowedCidr); the
+      InternalLbSecurityGroupId/ExternalLbSecurityGroupId outputs then go to 03 so the master security
+      group accepts traffic from the NLB security groups.
+    Type: String
+
+  VpcCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/(1[6-9]|2[0-4]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/16-24, or empty.
+    Default: ""
+    Description: >-
+      The VPC CIDR (01's VpcCidr parameter, or 01's VpcCidr output). Required when NlbSecurityGroups is
+      "yes": it is the source of IntApiSecurityGroup's 6443/22623 ingress rules. Leave empty when
+      NlbSecurityGroups is "no".
+    Type: String
+
+  ExternalApiAllowedCidr:
+    AllowedPattern: >-
+      ^$|^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])(\/([0-9]|[1-2][0-9]|3[0-2]))$
+    ConstraintDescription: CIDR block parameter must be in the form x.x.x.x/0-32, or empty.
+    Default: ""
+    Description: >-
+      Clients allowed to reach 6443 through ExtApiSecurityGroup; required when NlbSecurityGroups is "yes"
+      and Publish is "external" (same value as 03's ExternalApiAllowedCidr). Leave empty otherwise.
+    Type: String
+
 Rules:
   ExternalNeedsPublicSubnets:
     RuleCondition: !Equals ['external', !Ref Publish]
     Assertions:
     - Assert: !Not [!EachMemberEquals [!Ref PublicSubnets, ""]]
       AssertDescription: Publish "external" needs PublicSubnets (01's PublicSubnetIds output).
+  NlbSgNeedsVpcCidr:
+    RuleCondition: !Equals ['yes', !Ref NlbSecurityGroups]
+    Assertions:
+    - Assert: !Not [!Equals ['', !Ref VpcCidr]]
+      AssertDescription: NlbSecurityGroups "yes" needs VpcCidr (01's VpcCidr).
+  ExternalNlbSgNeedsAllowedCidr:
+    RuleCondition: !And [!Equals ['yes', !Ref NlbSecurityGroups], !Equals ['external', !Ref Publish]]
+    Assertions:
+    - Assert: !Not [!Equals ['', !Ref ExternalApiAllowedCidr]]
+      AssertDescription: NlbSecurityGroups "yes" with Publish "external" needs ExternalApiAllowedCidr.
 
 Metadata:
   AWS::CloudFormation::Interface:
@@ -68,6 +114,12 @@ Metadata:
       - PublicSubnets
       - PrivateSubnets
       - Publish
+    - Label:
+        default: "NLB Security Groups (optional)"
+      Parameters:
+      - NlbSecurityGroups
+      - VpcCidr
+      - ExternalApiAllowedCidr
 #    - Label:
 #        default: "DNS"
 #      Parameters:
@@ -84,6 +136,12 @@ Metadata:
         default: "Private Subnets"
       Publish:
         default: "Internal vs External"
+      NlbSecurityGroups:
+        default: "Security Groups on the NLBs"
+      VpcCidr:
+        default: "VPC CIDR (for the NLB security groups)"
+      ExternalApiAllowedCidr:
+        default: "External API Allowed CIDR (for the external NLB security group)"
 #      HostedZoneName:
 #        default: "Public Hosted Zone Name"
 #      HostedZoneId:
@@ -91,13 +149,44 @@ Metadata:
 
 Conditions:
   DoExternal: !Equals ['external', !Ref Publish]
+  UseNlbSg: !Equals ['yes', !Ref NlbSecurityGroups]
+  UseExtNlbSg: !And [!Condition UseNlbSg, !Condition DoExternal]
 
 Resources:
 
-  # No SecurityGroups on any NLB here, in any partition: one design keeps the template the same everywhere.
-  # NLBs in every partition, ISO included, accept security groups; this template just doesn't use them.
+  # No SecurityGroups on any NLB here, in any partition, unless NlbSecurityGroups=yes: one design keeps
+  # the template the same everywhere. NLBs in every partition, ISO included, accept security groups; with
+  # the switch off (the default) this template just doesn't use them.
   # An NLB without security groups keeps the client IP, so access to 6443 is controlled by the master
-  # security group in 03 (ExternalApiAllowedCidr).
+  # security group in 03 (ExternalApiAllowedCidr). With the switch on, the NLB security group below allows
+  # the listener ports from the given CIDRs, and 03's conditional rules let the master security group
+  # accept traffic sourced from the NLB security groups (with a security group attached, the flow's source
+  # security group is the NLB's, even with client IP preservation).
+  ExtApiSecurityGroup:
+    Condition: UseExtNlbSg
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      # ExternalApiAllowedCidr defaults to "" when NlbSecurityGroups is "no"; the
+      # ExternalNlbSgNeedsAllowedCidr rule rejects an empty value when this resource exists.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupName: !Join ["-", [!Ref InfrastructureName, "ext-lb-sg"]]
+      GroupDescription: External API load balancer
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 6443
+        ToPort: 6443
+        CidrIp: !Ref ExternalApiAllowedCidr
+      VpcId: !Ref VpcId
+      Tags:
+      - Key: "Name"
+        Value: !Join ["-", [!Ref InfrastructureName, "ext-lb"]]
+      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
+        Value: owned
+
   ExtApiElb:
     Condition: DoExternal
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
@@ -113,6 +202,7 @@ Resources:
       Scheme: internet-facing
       IpAddressType: ipv4
       Subnets: !Ref PublicSubnets
+      SecurityGroups: !If [UseExtNlbSg, [!Ref ExtApiSecurityGroup], !Ref AWS::NoValue]
       Type: network
       Tags:
       - Key: "Name"
@@ -158,6 +248,35 @@ Resources:
       - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
         Value: owned
 
+  IntApiSecurityGroup:
+    Condition: UseNlbSg
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      # VpcCidr defaults to "" when NlbSecurityGroups is "no"; the NlbSgNeedsVpcCidr rule rejects an
+      # empty value when this resource exists.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupName: !Join ["-", [!Ref InfrastructureName, "int-lb-sg"]]
+      GroupDescription: Internal API load balancer
+      SecurityGroupIngress:
+      - IpProtocol: tcp
+        FromPort: 6443
+        ToPort: 6443
+        CidrIp: !Ref VpcCidr
+      - IpProtocol: tcp
+        FromPort: 22623
+        ToPort: 22623
+        CidrIp: !Ref VpcCidr
+      VpcId: !Ref VpcId
+      Tags:
+      - Key: "Name"
+        Value: !Join ["-", [!Ref InfrastructureName, "int-lb"]]
+      - Key: !Join ["", [kubernetes.io/cluster/, !Ref InfrastructureName]]
+        Value: owned
+
   IntApiElb:
     Type: AWS::ElasticLoadBalancingV2::LoadBalancer
     Properties:
@@ -165,6 +284,7 @@ Resources:
       Scheme: internal
       IpAddressType: ipv4
       Subnets: !Ref PrivateSubnets
+      SecurityGroups: !If [UseNlbSg, [!Ref IntApiSecurityGroup], !Ref AWS::NoValue]
       Type: network
       Tags:
       - Key: "Name"
@@ -248,6 +368,20 @@ Outputs:
   Publish:
     Description: The Publish value this stack was created with. The Ansible target registration checks it.
     Value: !Ref Publish
+
+  InternalLbSecurityGroupId:
+    Condition: UseNlbSg
+    Description: >-
+      Security group attached to the internal API load balancer (NlbSecurityGroups yes). Give it to 03 as
+      InternalLbSecurityGroupId so the master security group accepts traffic from the NLB.
+    Value: !Ref IntApiSecurityGroup
+
+  ExternalLbSecurityGroupId:
+    Condition: UseExtNlbSg
+    Description: >-
+      Security group attached to the external API load balancer (NlbSecurityGroups yes, Publish external).
+      Give it to 03 as ExternalLbSecurityGroupId.
+    Value: !Ref ExtApiSecurityGroup
 
   ExternalApiLoadBalancerName:
     Condition: DoExternal

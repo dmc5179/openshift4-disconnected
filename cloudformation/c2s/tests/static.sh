@@ -57,11 +57,26 @@ if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|cs
   rc=1
 fi
 
-echo "== no SecurityGroups on load balancers"
-if awk '/Type: AWS::ElasticLoadBalancingV2::LoadBalancer/{lb=1} /^  [A-Za-z0-9]+:$/{lb=0} lb && /SecurityGroups:/{print FILENAME": "FNR; f=1} END{exit f}' "$c2s"/*.yaml; then
+echo "== no SecurityGroups on load balancers (except the exact NLBSG-SPEC conditional form)"
+# An NLB SecurityGroups line is allowed only in exactly the spec's conditional form:
+#   IntApiElb:  SecurityGroups: !If [UseNlbSg, [!Ref IntApiSecurityGroup], !Ref AWS::NoValue]
+#   ExtApiElb:  SecurityGroups: !If [UseExtNlbSg, [!Ref ExtApiSecurityGroup], !Ref AWS::NoValue]
+# Anything else fails: a bare list, a different condition, or the conditional form on the wrong load
+# balancer. With NlbSecurityGroups=no (the default) every NLB must still be created without security
+# groups (access control is on the node SGs), so any unconditional SecurityGroups property is a bug.
+if awk '
+  /^  [A-Za-z0-9]+:$/ {name=$1; lb=0}
+  /Type: AWS::ElasticLoadBalancingV2::LoadBalancer/ {lb=1}
+  lb && /SecurityGroups:/ {
+    ok=0
+    if (name=="IntApiElb:" && /SecurityGroups: !If \[UseNlbSg,/) ok=1
+    if (name=="ExtApiElb:" && /SecurityGroups: !If \[UseExtNlbSg,/) ok=1
+    if (!ok) {print FILENAME": "FNR; f=1}
+  }
+  END{exit f}' "$c2s"/*.yaml; then
   :
 else
-  echo "an NLB has SecurityGroups; the templates keep NLBs SG-less by design (access control is on the node SGs)"
+  echo "an NLB has SecurityGroups outside the allowed conditional form (IntApiElb: !If [UseNlbSg, ...], ExtApiElb: !If [UseExtNlbSg, ...]); with NlbSecurityGroups=no (the default) NLBs must be SG-less (access control is on the node SGs)"
   rc=1
 fi
 

@@ -13,7 +13,14 @@
 #   internal-nat        Publish=internal, EgressMode=nat
 #   internal-nat-shared Publish=internal, EgressMode=nat-shared: one NAT gateway, one private route table (A31)
 #   nacl                internal-isolated with CreateNetworkAcl=yes (A22)
-#   negative            Rules: external without PublicSubnets (02) or ExternalApiAllowedCidr (03) must fail
+#   nlb-sg              internal-isolated + NlbSecurityGroups=yes: the internal NLB carries exactly one
+#                       security group, 02's InternalLbSecurityGroupId output, and the master SG accepts
+#                       6443 from that group (03's conditional rules)
+#   nlb-sg-external     external-isolated + NlbSecurityGroups=yes: the external NLB carries exactly one
+#                       security group, 02's ExternalLbSecurityGroupId output, and it allows 6443 from the
+#                       test CIDR (the internal NLB carries its group too)
+#   negative            Rules: external without PublicSubnets (02) or ExternalApiAllowedCidr (03) must fail;
+#                       NlbSecurityGroups=yes without VpcCidr (02) must fail
 #   iam                 iam_roles.yaml (fixed openshift4-* names: refuses if they already exist)
 set -euo pipefail
 
@@ -37,7 +44,7 @@ while [ $# -gt 0 ]; do
     *) echo "unknown option $1" >&2; exit 2 ;;
   esac
 done
-[ -n "$scenario" ] && [ -n "$region" ] || { sed -n '2,16p' "$0"; exit 2; }
+[ -n "$scenario" ] && [ -n "$region" ] || { sed -n '2,24p' "$0"; exit 2; }
 
 export AWS_REGION=$region AWS_PAGER=""
 fails=0
@@ -85,22 +92,37 @@ vpc_stack() { # vpc_stack <publish> <egress> [nacl yes|no]
     AvailabilityZoneCount=2 CreateEc2Endpoint=yes CreateElbEndpoint=yes CreateStsEndpoint=yes \
     CreateNetworkAcl="${3:-no}"
 }
-infra_stacks() { # infra_stacks <publish>
-  local publish=$1 vpc priv pub
+infra_stacks() { # infra_stacks <publish> [nlb-sg yes|no]
+  local publish=$1 nsg=${2:-no} vpc priv pub cidr intsg extsg
+  local nsg_params=() sec_params=()
   if $yes; then
     vpc=$(out "$id-vpc" VpcId); priv=$(out "$id-vpc" PrivateSubnetIds); pub=$(out "$id-vpc" PublicSubnetIds)
+    cidr=$(out "$id-vpc" VpcCidr)
   else
-    vpc="vpc-DRYRUN"; priv="subnet-a,subnet-b"; pub="subnet-c,subnet-d"
+    vpc="vpc-DRYRUN"; priv="subnet-a,subnet-b"; pub="subnet-c,subnet-d"; cidr="10.0.0.0/16"
   fi
   [ "$pub" = None ] && pub=""
+  # NlbSecurityGroups=yes (nlb-sg scenarios): 02 gets the VPC CIDR from 01's VpcCidr output and, for
+  # external, the test CIDR; 03 gets the NLB security group IDs from 02's outputs. With the default
+  # ("no") none of these parameters are passed, so the old scenarios deploy the templates unchanged.
+  if [ "$nsg" = yes ]; then
+    nsg_params+=(NlbSecurityGroups=yes VpcCidr="$cidr")
+    [ "$publish" = external ] && nsg_params+=(ExternalApiAllowedCidr="$test_cidr")
+    if $yes; then intsg=$(out "$id-infra" InternalLbSecurityGroupId); else intsg="sg-DRYRUN-int"; fi
+    sec_params+=(InternalLbSecurityGroupId="$intsg")
+    if [ "$publish" = external ]; then
+      if $yes; then extsg=$(out "$id-infra" ExternalLbSecurityGroupId); else extsg="sg-DRYRUN-ext"; fi
+      sec_params+=(ExternalLbSecurityGroupId="$extsg")
+    fi
+  fi
   deploy "$id-infra" 02_cluster_infra.yaml InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="$priv" \
-    Publish="$publish" PublicSubnets="$([ "$publish" = external ] && echo "$pub")"
+    Publish="$publish" PublicSubnets="$([ "$publish" = external ] && echo "$pub")" "${nsg_params[@]}"
   deploy "$id-sec" 03_cluster_security.yaml InfrastructureName="$id" VpcId="$vpc" Publish="$publish" \
-    ExternalApiAllowedCidr="$([ "$publish" = external ] && echo "$test_cidr")"
+    ExternalApiAllowedCidr="$([ "$publish" = external ] && echo "$test_cidr")" "${sec_params[@]}"
 }
-verify() { # verify <publish> <egress>
+verify() { # verify <publish> <egress> [int-nlb-sg-count] [ext-nlb-sg-count]
   $yes || return 0
-  local publish=$1 egress=$2 vpc igw nat lbs names
+  local publish=$1 egress=$2 intsg=${3:-0} extsg=${4:-0} vpc igw nat lbs names
   vpc=$(out "$id-vpc" VpcId)
   igw=$(aws ec2 describe-internet-gateways --filters "Name=attachment.vpc-id,Values=$vpc" --query 'length(InternetGateways)')
   nat=$(aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$vpc" "Name=state,Values=available" --query 'length(NatGateways)')
@@ -126,9 +148,11 @@ verify() { # verify <publish> <egress>
   # shellcheck disable=SC2016 # JMESPath literals, not shell
   lbs=$(aws elbv2 describe-load-balancers --names "${names[@]}" \
     --query 'LoadBalancers[].[LoadBalancerName,Scheme,length(SecurityGroups || `[]`)]' --output text)
-  check "internal NLB internal, no security groups" "$id-int internal 0" "$(echo "$lbs" | awk -v n="$id-int" '$1==n{print $1, $2, $3}')"
+  # The expected security group count is 0 (SG-less by design) unless the scenario set
+  # NlbSecurityGroups=yes, which attaches exactly one group per NLB.
+  check "internal NLB internal, security group count" "$id-int internal $intsg" "$(echo "$lbs" | awk -v n="$id-int" '$1==n{print $1, $2, $3}')"
   if [ "$publish" = external ]; then
-    check "external NLB internet-facing, no security groups" "$id-ext internet-facing 0" "$(echo "$lbs" | awk -v n="$id-ext" '$1==n{print $1, $2, $3}')"
+    check "external NLB internet-facing, security group count" "$id-ext internet-facing $extsg" "$(echo "$lbs" | awk -v n="$id-ext" '$1==n{print $1, $2, $3}')"
     check "02 outputs ExternalApiTargetGroupArn" yes "$([ "$(out "$id-infra" ExternalApiTargetGroupArn)" != None ] && echo yes || echo no)"
   fi
   check "02 Publish output" "$publish" "$(out "$id-infra" Publish)"
@@ -171,6 +195,38 @@ case $scenario in
           --query 'length(NetworkAcls[0].Associations)')"
     fi
     ;;
+  nlb-sg)
+    vpc_stack internal none; infra_stacks internal yes; verify internal none 1 0
+    if $yes; then
+      intsg=$(out "$id-infra" InternalLbSecurityGroupId)
+      check "internal NLB has 1 security group" 1 \
+        "$(aws elbv2 describe-load-balancers --names "$id-int" \
+          --query 'length(LoadBalancers[0].SecurityGroups)' --output text)"
+      check "internal NLB security group is 02's InternalLbSecurityGroupId" "$intsg" \
+        "$(aws elbv2 describe-load-balancers --names "$id-int" \
+          --query 'LoadBalancers[0].SecurityGroups | [0]' --output text)"
+      # shellcheck disable=SC2016 # JMESPath literals, not shell
+      check "master SG accepts 6443 from the internal NLB security group" 1 \
+        "$(aws ec2 describe-security-groups --group-ids "$(out "$id-sec" MasterSecurityGroupId)" \
+          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].UserIdGroupPairs[?GroupId=='$intsg'])")"
+    fi
+    ;;
+  nlb-sg-external)
+    vpc_stack external none; infra_stacks external yes; verify external none 1 1
+    if $yes; then
+      extsg=$(out "$id-infra" ExternalLbSecurityGroupId)
+      check "external NLB has 1 security group" 1 \
+        "$(aws elbv2 describe-load-balancers --names "$id-ext" \
+          --query 'length(LoadBalancers[0].SecurityGroups)' --output text)"
+      check "external NLB security group is 02's ExternalLbSecurityGroupId" "$extsg" \
+        "$(aws elbv2 describe-load-balancers --names "$id-ext" \
+          --query 'LoadBalancers[0].SecurityGroups | [0]' --output text)"
+      # shellcheck disable=SC2016 # JMESPath literals, not shell
+      check "external NLB security group allows 6443 from the test CIDR" 1 \
+        "$(aws ec2 describe-security-groups --group-ids "$extsg" \
+          --query "length(SecurityGroups[0].IpPermissions[?FromPort==\`6443\`].IpRanges[?CidrIp=='$test_cidr'])")"
+    fi
+    ;;
   negative)
     vpc_stack internal none
     vpc="vpc-DRYRUN"; priv="subnet-a"
@@ -179,6 +235,8 @@ case $scenario in
       InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="${priv//,/\\,}" Publish=external
     expect_fail "03 rejects external without ExternalApiAllowedCidr" "$id-neg-sec" 03_cluster_security.yaml \
       InfrastructureName="$id" VpcId="$vpc" Publish=external
+    expect_fail "02 rejects NlbSecurityGroups=yes without VpcCidr" "$id-neg-nlb" 02_cluster_infra.yaml \
+      InfrastructureName="$id" VpcId="$vpc" PrivateSubnets="${priv//,/\\,}" Publish=internal NlbSecurityGroups=yes
     ;;
   iam)
     if $yes && aws iam get-role --role-name openshift4-master-role >/dev/null 2>&1; then

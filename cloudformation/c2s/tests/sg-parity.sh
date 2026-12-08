@@ -15,13 +15,19 @@ cat > "$d/p.yml" <<EOF
         content: "{{ lookup('ansible.builtin.template', '$tpl') | from_yaml | to_nice_json }}"
         dest: "$d/rules.json"
 EOF
-# CF standalone ingress resources: target group, proto, from, to, source (c-master, c-worker or cidr)
+# CF standalone ingress resources: target group, proto, from, to, source (c-master, c-worker or cidr).
+# Rules whose source is !Ref InternalLbSecurityGroupId / !Ref ExternalLbSecurityGroupId are skipped: they
+# are 03's conditional NLB-security-group rules, which exist only on the CloudFormation path (02 with
+# NlbSecurityGroups=yes). The Ansible elb_network_lb path has no security-group option (community.aws
+# 4.2.0), so there is no NLB group for the template to reference and parity for these rules is undefined;
+# they must not break the comparison.
 awk '
-function flush(){ if(ing){ if(f=="")f=-1; if(t=="")t=-1; print tgt, p, f, t, src } ing=0; p=f=t=src=tgt="" }
+function flush(){ if(ing && !skip){ if(f=="")f=-1; if(t=="")t=-1; print tgt, p, f, t, src } ing=0; skip=0; p=f=t=src=tgt="" }
 /^  [A-Za-z0-9]+:$/ {flush()}
 /Type: AWS::EC2::SecurityGroupIngress/ {ing=1}
 / GroupId: !GetAtt/ {split($3,a,"SecurityGroup"); tgt=tolower(a[1])}
 /SourceSecurityGroupId: !GetAtt/ {split($3,a,"SecurityGroup"); src="c-" tolower(a[1])}
+/SourceSecurityGroupId: !Ref (Internal|External)LbSecurityGroupId/ {skip=1}
 /CidrIp:/ {src="cidr"}
 /IpProtocol:/ {p=$2} /FromPort:/ {f=$2} /ToPort:/ {t=$2}
 END{flush()}' "$cf" | tr -d "'\"" > "$d/cfing"

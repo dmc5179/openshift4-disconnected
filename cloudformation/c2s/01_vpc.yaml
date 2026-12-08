@@ -748,6 +748,11 @@ Outputs:
     Description: ID of the new VPC.
     Value: !Ref VPC
 
+  # VpcCidr output: 02 needs the VPC CIDR for its optional NLB security groups (NlbSecurityGroups=yes).
+  VpcCidr:
+    Description: The VPC CIDR (this stack's VpcCidr parameter). 02 uses it as the source of the internal API NLB security group's rules when NlbSecurityGroups is yes.
+    Value: !Ref VpcCidr
+
   PublicSubnetIds:
     Condition: DoPublic
     Description: Subnet IDs of the public subnets (when EgressMode is nat or Publish is external).

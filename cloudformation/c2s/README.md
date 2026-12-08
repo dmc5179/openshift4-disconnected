@@ -24,9 +24,17 @@ internet gateways reach that partition's network, not the commercial internet. E
 cluster no access to commercial endpoints: the mirror registry, ISO endpoints and region CA are
 needed either way.
 
-No NLB here has security groups, in any partition. That is a design choice: NLBs in every
+By default no NLB here has security groups, in any partition. That is a design choice: NLBs in every
 partition, ISO included, accept security groups (they can only be set when the NLB is created).
 An NLB without security groups keeps the client's IP, so access is controlled by the node security groups in 03.
+
+Optionally, 02's `NlbSecurityGroups` parameter (Ansible `aws_nlb_security_groups`) attaches security
+groups to the API NLBs: the internal NLB's group allows 6443 and 22623 from `VpcCidr`, the external
+NLB's group allows 6443 from `ExternalApiAllowedCidr`, and 03 — given 02's
+`InternalLbSecurityGroupId`/`ExternalLbSecurityGroupId` outputs — adds matching rules to the master
+security group. The switch is off by default and can only be set when the stacks are created: security
+groups attach at NLB creation, so turning it on later replaces both NLBs and changes their DNS names
+(the `api`/`api-int` records must follow).
 
 ## Order
 

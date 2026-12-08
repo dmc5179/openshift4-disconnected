@@ -47,6 +47,27 @@ Parameters:
     Default: ""
     Type: String
 
+  InternalLbSecurityGroupId:
+    AllowedPattern: ^$|^sg-[0-9a-f]+$
+    ConstraintDescription: Security group ID must be empty or sg-<id>.
+    Default: ""
+    Description: >-
+      Security group of the internal API load balancer: 02's InternalLbSecurityGroupId output, present only
+      when 02 was created with NlbSecurityGroups=yes. When set, the master security group gets additive
+      6443/22623 ingress rules sourced from this group (the NLB security group is the flow's source security
+      group even with client IP preservation). Leave empty when 02 has no NLB security groups.
+    Type: String
+
+  ExternalLbSecurityGroupId:
+    AllowedPattern: ^$|^sg-[0-9a-f]+$
+    ConstraintDescription: Security group ID must be empty or sg-<id>.
+    Default: ""
+    Description: >-
+      Security group of the external API load balancer: 02's ExternalLbSecurityGroupId output, present only
+      when 02 was created with NlbSecurityGroups=yes and Publish=external. When set, the master security
+      group gets an additive 6443 ingress rule sourced from this group. Leave empty otherwise.
+    Type: String
+
 Rules:
   ExternalNeedsAllowedCidr:
     RuleCondition: !Equals ['external', !Ref Publish]
@@ -68,6 +89,8 @@ Metadata:
       - VpcCidr
       - Publish
       - ExternalApiAllowedCidr
+      - InternalLbSecurityGroupId
+      - ExternalLbSecurityGroupId
     ParameterLabels:
       InfrastructureName:
         default: "Infrastructure Name"
@@ -79,9 +102,15 @@ Metadata:
         default: "Internal or External"
       ExternalApiAllowedCidr:
         default: "External API Allowed CIDR"
+      InternalLbSecurityGroupId:
+        default: "Internal API NLB Security Group ID"
+      ExternalLbSecurityGroupId:
+        default: "External API NLB Security Group ID"
 
 Conditions:
   DoExternal: !Equals ['external', !Ref Publish]
+  HasIntLbSg: !Not [!Equals ['', !Ref InternalLbSecurityGroupId]]
+  HasExtLbSg: !Not [!Equals ['', !Ref ExternalLbSecurityGroupId]]
 
 Resources:
   MasterIngressExternalApi:
@@ -101,6 +130,51 @@ Resources:
       FromPort: 6443
       ToPort: 6443
       CidrIp: !Ref ExternalApiAllowedCidr
+
+  # Additive rules for the optional NLB security groups (02's NlbSecurityGroups=yes): the CloudFormation
+  # path only. With a security group attached to an NLB, the flow's source security group is the NLB's,
+  # so the master security group needs these SourceSecurityGroupId rules on top of the CidrIp rules above.
+  # They do not exist on the Ansible elb_network_lb path (no security-group option), and they are skipped
+  # by sg-parity.sh for that reason. ADDITIVE: the existing rules above and below are unchanged.
+  MasterIngressIntNlbApi:
+    Condition: HasIntLbSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Metadata:
+      # InternalLbSecurityGroupId defaults to "" (02 without NLB security groups); this resource exists
+      # only when the 02 stack passed the group ID.
+      cfn-lint:
+        config:
+          ignore_checks:
+          - W1030
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref InternalLbSecurityGroupId
+      Description: API server through the internal API NLB security group
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
+
+  MasterIngressIntNlbMachineConfig:
+    Condition: HasIntLbSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref InternalLbSecurityGroupId
+      Description: Machine config server through the internal API NLB security group
+      IpProtocol: tcp
+      FromPort: 22623
+      ToPort: 22623
+
+  MasterIngressExtNlbApi:
+    Condition: HasExtLbSg
+    Type: AWS::EC2::SecurityGroupIngress
+    Properties:
+      GroupId: !GetAtt MasterSecurityGroup.GroupId
+      SourceSecurityGroupId: !Ref ExternalLbSecurityGroupId
+      Description: API server through the external API NLB security group
+      IpProtocol: tcp
+      FromPort: 6443
+      ToPort: 6443
 
   MasterSecurityGroup:
     Type: AWS::EC2::SecurityGroup
