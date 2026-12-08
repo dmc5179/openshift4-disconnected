@@ -200,7 +200,12 @@ For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
 - **The NLBs have no security groups.** None of the load balancers here has one (a design choice;
   ISO-region NLBs do accept them), so access to 6443 and 22623 is controlled on the node security groups. The NLB passes the
   client's IP through to instance targets, so the external 6443 rule on the master group can be
-  scoped to `external_api_allowed_cidr`.
+  scoped to `external_api_allowed_cidr`. The CloudFormation path can now attach them with
+  `aws_nlb_security_groups` (02 `NlbSecurityGroups`), and 03 then lets the NLBs reach the control
+  plane — but security groups can only be set when an NLB is created, so turning it on for an
+  existing cluster (whose 02 was created without them) replaces the NLBs. This playbook cannot use
+  the switch: `community.aws.elb_network_lb` has no security-group option, and the preflight fails
+  when `aws_nlb_security_groups` is set here.
 - **`region_ca` is the only CA the bootstrap gets.** When `aws_ignition_url_base` is `https://` in
   an ISO region, the bootstrap's pointer config carries `region_ca` as its single trusted CA: the
   bootstrap must fetch `bootstrap.ign` over TLS before it has any other trust source. Masters and

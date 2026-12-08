@@ -97,8 +97,10 @@
   when: ( ocp_cluster_publish is match('External') )
 
 # Internet-facing: reachable from outside the VPC on the partition's network (in an ISO region, that
-# partition's network, not the commercial internet). No security groups, like the internal NLB: ISO NLBs
-# can't take them, so access to 6443 is controlled on the control plane nodes' security group.
+# partition's network, not the commercial internet). No security groups, like the internal NLB: NLBs
+# take them only at creation and community.aws.elb_network_lb has no security-group option, so access
+# to 6443 is controlled on the control plane nodes' security group (aws_nlb_security_groups is
+# CloudFormation-path only).
 - name: API External Load Balancer
   community.aws.elb_network_lb:
     name: "{{ ocp_cluster_name }}-ext"

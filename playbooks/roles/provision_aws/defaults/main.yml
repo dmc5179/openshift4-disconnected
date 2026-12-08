@@ -54,6 +54,14 @@ cf_create_ec2_endpoint: true
 cf_create_elb_endpoint: true
 cf_create_sts_endpoint: false
 external_api_allowed_cidr: ''        # required when ocp_cluster_publish is External
+# aws_nlb_security_groups (02 NlbSecurityGroups, optional): true creates security groups for the API
+# NLBs (ingress tcp 6443/22623 from vpc_cidr, plus tcp 6443 from external_api_allowed_cidr on the
+# external one when Publish is external) and 03 then lets the NLBs reach the control plane. Only the
+# CloudFormation path supports it: the install_aws.yaml path creates the NLBs with
+# community.aws.elb_network_lb, which has no security-group option, so its preflight fails when this
+# is true. Security groups can only be attached when an NLB is created, so turning this on for an
+# existing cluster (02 created without them) replaces the NLBs.
+aws_nlb_security_groups: false
 cf_create_network_acl: false         # 01 CreateNetworkAcl
 cf_check_instance_types: true        # needs the aws CLI on the host running the playbook
 cf_root_volume_type: "{{ aws_root_volume_type }}"

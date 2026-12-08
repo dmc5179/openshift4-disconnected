@@ -5,9 +5,18 @@
 # to every stack; this writes each stack's own file instead.
 #
 # Values that come from earlier stacks (VPC, subnets, security groups) are read from those stacks'
-# outputs, so run this again after each stage: 01 first, then 02 and 03, then 04-06 once the
-# ignition configs exist. Files whose inputs aren't available yet are listed as pending.
+# outputs, so run this again after each stage: 01 first, then 02 and 03 (03 after 02 when
+# aws_nlb_security_groups is true: its file then carries the NLB security group IDs from 02's
+# outputs), then 04-06 once the ignition configs exist. Files whose inputs aren't available yet are
+# listed as pending.
 # Needs cf_azs and cf_az_count_effective from cloudformation_preflight.yml.
+#
+# aws_nlb_security_groups (optional, default false): when true, 02 gets NlbSecurityGroups=yes plus
+# VpcCidr (and ExternalApiAllowedCidr when Publish is external) and 03 gets InternalLbSecurityGroupId
+# / ExternalLbSecurityGroupId from the 02 stack outputs, so 03 stays pending until 02 exists. When
+# false, both files are byte-identical to the previous behavior. CloudFormation path only: the
+# install_aws.yaml path (community.aws.elb_network_lb) has no security-group option, and its
+# preflight fails when the variable is set.
 #
 # A32: with cf_existing_vpc there is no 01 stack. VPC and subnets come from vpc_id, private_subnet_ids
 # and public_subnet_ids (checked by the preflight), and no 01 parameter file is written.
@@ -26,9 +35,9 @@
     stack_name: '{{ item }}'
     region: '{{ aws_region }}'
     validate_certs: '{{ aws_ssl_enabled | default(true) }}'
-  loop:
-    - '{{ cf_stack_vpc }}'
-    - '{{ cf_stack_security }}'
+  # 02 too only when aws_nlb_security_groups: 03 then needs its NLB security group IDs.
+  loop: "{{ [cf_stack_vpc, cf_stack_security]
+            + ([cf_stack_infra] if aws_nlb_security_groups | bool else []) }}"
   register: cf_existing
   tags: [aws_api]
 
@@ -49,6 +58,11 @@
           'WorkerSecurityGroupId': cf_worker_security_group_id}
          if cf_existing_security_groups | bool
          else (cf_existing.results[1].cloudformation[cf_stack_security] | default({})).stack_outputs | default({}) }}
+    # 02's outputs, for the NLB security group IDs when aws_nlb_security_groups is true (02 is not
+    # in the loop above otherwise, so this is always empty then; a missing 02 stack or one created
+    # with NlbSecurityGroups=no leaves it empty too).
+    cf_infra: >-
+      {{ (cf_existing.results[2].cloudformation[cf_stack_infra] | default({})).stack_outputs | default({}) }}
     cf_ca: >-
       {{ ((cf_master_ign.content | b64decode | from_json).ignition.security.tls.certificateAuthorities[0].source)
          if cf_master_ign.content is defined else '' }}
@@ -67,6 +81,11 @@
 - name: Decide which parameter files can be written
   ansible.builtin.set_fact:
     cf_common: {InfrastructureName: '{{ infrastructure_id }}'}
+    # aws_nlb_security_groups: 03 needs the NLB security group IDs 02 outputs, which only exist when
+    # the 02 stack was created with NlbSecurityGroups=yes, so until then 03 stays pending.
+    cf_lbsg_pending: >-
+      {{ aws_nlb_security_groups | bool
+         and (cf_infra.InternalLbSecurityGroupId | default('')) | length == 0 }}
     cf_vpc_ready: "{{ 'yes' if cf_private | length > 0 else 'no' }}"
     cf_nodes_ready: >-
       {{ 'yes' if (cf_private | length > 0 and cf_sec | length > 0 and cf_ca | length > 0
@@ -75,6 +94,19 @@
 - name: Build the parameter sets for 01-05
   vars:
     common: '{{ cf_common }}'
+    # aws_nlb_security_groups: the extra 02/03 parameters. Both empty when false, so combine changes
+    # nothing and the files are byte-identical to the previous behavior. 02's IDs come from the
+    # variables; 03's from the 02 stack outputs (cf_infra), which is why 03 stays pending until the
+    # 02 stack exists (cf_lbsg_pending).
+    nlb_sg_02: >-
+      {{ ({'NlbSecurityGroups': 'yes', 'VpcCidr': vpc_cidr}
+          | combine({'ExternalApiAllowedCidr': external_api_allowed_cidr}
+                    if cf_publish == 'external' else {}))
+         if aws_nlb_security_groups | bool else {} }}
+    nlb_sg_03: >-
+      {{ ({'InternalLbSecurityGroupId': cf_infra.InternalLbSecurityGroupId | default(''),
+           'ExternalLbSecurityGroupId': cf_infra.ExternalLbSecurityGroupId | default('')})
+         if aws_nlb_security_groups | bool else {} }}
     # Templates whose inputs come from the variables instead of a stack: 01 (cf_existing_vpc),
     # 03 (cf_existing_security_groups, A30).
     cf_skipped: >-
@@ -103,16 +135,21 @@
           'VpcId': cf_vpc.VpcId | default(''),
           'PrivateSubnets': cf_private | join(','),
           'PublicSubnets': cf_public | join(',') if cf_publish == 'external' else '',
-          'Publish': cf_publish}) }}"
+          'Publish': cf_publish},
+          nlb_sg_02) }}"
       - name: '{{ cf_stack_security }}'
         template: 03_cluster_security.yaml
-        ready: '{{ cf_vpc_ready }}'
-        pending: 'needs stack {{ cf_stack_vpc }}'
+        ready: "{{ 'no' if cf_lbsg_pending | bool else cf_vpc_ready }}"
+        pending: "{{ 'needs stack ' ~ cf_stack_infra
+            ~ ' created with NlbSecurityGroups=yes (aws_nlb_security_groups): 03 needs its'
+            ~ ' InternalLbSecurityGroupId/ExternalLbSecurityGroupId outputs'
+            if cf_lbsg_pending | bool else 'needs stack ' ~ cf_stack_vpc }}"
         params: "{{ common | combine({
           'VpcCidr': vpc_cidr,
           'VpcId': cf_vpc.VpcId | default(''),
           'Publish': cf_publish,
-          'ExternalApiAllowedCidr': external_api_allowed_cidr if cf_publish == 'external' else ''}) }}"
+          'ExternalApiAllowedCidr': external_api_allowed_cidr if cf_publish == 'external' else ''},
+          nlb_sg_03) }}"
       - name: '{{ cf_stack_bootstrap }}'
         template: 04_cluster_bootstrap.yaml
         ready: >-
