@@ -540,6 +540,21 @@ Resources:
   S3Bucket:
     Type: AWS::S3::Bucket
 
+  PullSecret:
+    Type: AWS::SecretsManager::Secret
+    # The pull secret used to live only in the helper instance's UserData, where anyone with
+    # ec2:DescribeInstanceAttribute could read it (NoEcho does not protect UserData). It is
+    # stored here instead and fetched at boot by the helper instance with its instance profile
+    # (see the secretsmanager:GetSecretValue statement on HelperIamRole).
+    Properties:
+      Name: !Sub '${AWS::StackName}-pull-secret'
+      Description: OpenShift 4 pull secret, fetched by the helper instance UserData at boot.
+      SecretString: !Ref PullSecretJson
+    # Deletion behaviour: the default is fine. A stack delete schedules the secret for deletion,
+    # but Secrets Manager keeps it for a 7-30 day waiting window before destroying it. To remove
+    # it immediately instead, force-delete it:
+    #   aws secretsmanager delete-secret --secret-id <secret-arn> --force-delete-without-recovery
+
   HelperIamRole:
     Type: AWS::IAM::Role
     Properties:
@@ -570,6 +585,11 @@ Resources:
           - Effect: "Allow"
             Action: "s3:*"
             Resource: "*"
+          # Ref of a secret resolves to its ARN, so the role can read only this one secret.
+          # Partition-neutral: the ARN comes from the Ref, no literal arn:aws.
+          - Effect: "Allow"
+            Action: "secretsmanager:GetSecretValue"
+            Resource: !Ref PullSecret
 
   HelperInstanceProfile:
     Type: "AWS::IAM::InstanceProfile"
@@ -646,11 +666,6 @@ Resources:
 
             region=${AWS::Region}
 
-            echo '${pull_secret}' > /tmp/pull-secret.json
-            echo '${pull_secret}' > ~ec2-user/pull-secret.json
-
-            chown ec2-user:ec2-user ~ec2-user/pull-secret.json
-
             wget -q https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${ocp_ver}/openshift-client-linux-amd64-rhel9-${ocp_ver}.tar.gz
             wget -q https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/${ocp_ver}/openshift-install-rhel9-amd64.tar.gz
 
@@ -661,6 +676,31 @@ Resources:
             curl "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o "awscliv2.zip"
             unzip awscliv2.zip
             ./aws/install
+
+            # Fetch the pull secret from Secrets Manager (see the PullSecret resource) instead
+            # of baking it into this UserData, which anyone with ec2:DescribeInstanceAttribute
+            # could read. Runs after the AWS CLI install above. The instance profile can take a
+            # few seconds to become usable on a fresh instance, so retry, and fail loudly (this
+            # stops the boot script, so the wait condition never signals and the stack create
+            # fails visibly) if the secret is never fetched.
+            pull_secret_fetched=false
+            for attempt in $(seq 1 10); do
+                if /usr/local/bin/aws secretsmanager get-secret-value \
+                    --region ${AWS::Region} \
+                    --secret-id ${pull_secret_arn} \
+                    --query SecretString --output text > /tmp/pull-secret.json; then
+                    pull_secret_fetched=true
+                    break
+                fi
+                echo "Pull secret fetch attempt $attempt/10 failed. Retrying in 10 seconds..."
+                sleep 10
+            done
+            if [ "$pull_secret_fetched" != true ]; then
+                echo "ERROR: could not fetch the pull secret from Secrets Manager after 10 attempts; boot script stopped." | tee /dev/console
+                exit 1
+            fi
+            install -m 600 -o ec2-user -g ec2-user /tmp/pull-secret.json ~ec2-user/pull-secret.json
+            chmod 600 /tmp/pull-secret.json
 
             /usr/local/bin/aws s3 cp --quiet openshift-client-linux-amd64-rhel9-${ocp_ver}.tar.gz "s3://${s3_bucket}/"
             /usr/local/bin/aws s3 cp --quiet openshift-install-rhel9-amd64.tar.gz "s3://${s3_bucket}/"
@@ -685,7 +725,7 @@ Resources:
             "${signal_url}"
 
 
-          - pull_secret: !Ref PullSecretJson
+          - pull_secret_arn: !Ref PullSecret
             ocp_ver: !Ref OpenShiftVersion
             s3_bucket: !Ref S3Bucket
             signal_url: !Ref HelperInstanceWaitHandle
