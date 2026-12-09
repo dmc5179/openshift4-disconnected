@@ -434,6 +434,73 @@
     - random_infra_id != infrastructure_id
     - leftover_infra_id.stdout | length > 0
 
+# Optional AWS hosted zone override: `create manifests` writes manifests/cluster-dns-02-config.yml
+# (config.openshift.io/v1 DNS, name cluster) with spec.privateZone carrying tags
+# (kubernetes.io/cluster/<infraID>: owned, Name: <infraID>-int) and, for publish External,
+# spec.publicZone.id looked up from baseDomain (installer release-4.22
+# pkg/asset/manifests/dns.go:91-130). The ingress operator then finds the private zone by those tags
+# through the AWS resource tagging API, which can fail in the ISO partitions. With
+# aws_private_zone_id / aws_public_zone_id set, replace the zone with an explicit {id: ...} (tags
+# dropped; a leading /hostedzone/ stripped). Harmless when ingress_dns_management_policy is
+# Unmanaged (ISO-F): the operator does not call Route 53 either way. Both empty: the file is
+# untouched.
+- name: AWS DNS zone override - locate manifests/cluster-dns-02-config.yml
+  ansible.builtin.stat:
+    path: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
+  register: dns_manifest_stat
+  when:
+    - platform == 'aws'
+    - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
+  tags:
+    - manifests
+
+- name: AWS DNS zone override - fail when the DNS manifest is missing
+  ansible.builtin.fail:
+    msg: >-
+      aws_private_zone_id or aws_public_zone_id is set, but
+      {{ ignition_configs }}/manifests/cluster-dns-02-config.yml does not exist: run the manifests
+      tag (openshift-install create manifests) before this override.
+  when:
+    - platform == 'aws'
+    - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
+    - not dns_manifest_stat.stat.exists
+  tags:
+    - manifests
+
+- name: AWS DNS zone override - read manifests/cluster-dns-02-config.yml
+  ansible.builtin.slurp:
+    path: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
+  register: dns_manifest_slurped
+  when:
+    - platform == 'aws'
+    - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
+  tags:
+    - manifests
+
+- name: AWS DNS zone override - pin explicit hosted zone IDs in manifests/cluster-dns-02-config.yml
+  vars:
+    dns_manifest: "{{ dns_manifest_slurped.content | b64decode | from_yaml }}"
+    # Non-recursive combine: an id that is set replaces the whole privateZone/publicZone mapping
+    # (dropping the installer's privateZone tags); every other spec key (baseDomain) is kept.
+    dns_zone_overrides: >-
+      {{ {}
+      | combine({'privateZone': {'id': aws_private_zone_id | trim | regex_replace('^/hostedzone/', '')}}
+        if (aws_private_zone_id | trim | length > 0) else {})
+      | combine({'publicZone': {'id': aws_public_zone_id | trim | regex_replace('^/hostedzone/', '')}}
+        if (aws_public_zone_id | trim | length > 0) else {}) }}
+  ansible.builtin.copy:
+    content: >-
+      {{ dns_manifest
+      | combine({'spec': dns_manifest.spec | default({}) | combine(dns_zone_overrides)})
+      | to_nice_yaml(indent=2) }}
+    dest: "{{ ignition_configs }}/manifests/cluster-dns-02-config.yml"
+    mode: '0644'
+  when:
+    - platform == 'aws'
+    - aws_private_zone_id | length > 0 or aws_public_zone_id | length > 0
+  tags:
+    - manifests
+
 - name: Create ignition configs
   shell: "{{ openshift_install }} create ignition-configs --dir={{ ignition_configs }}"
   tags:

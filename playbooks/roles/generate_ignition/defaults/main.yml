@@ -129,3 +129,14 @@ install_trust_bundle: "{{ (([slurped_registry_ca_bundle_b64.content | b64decode 
 # calling Route 53 for *.apps; required in ISO-F, where those calls fail (its SDK lacks aws-iso-f). You
 # then create *.apps yourself, which the c2s run book does in every region anyway.
 ingress_dns_management_policy: "{{ 'Unmanaged' if aws_iso_partition == 'aws-iso-f' else 'Managed' }}"
+
+# Optional explicit Route 53 hosted zone IDs for manifests/cluster-dns-02-config.yml. By default the
+# installer writes spec.privateZone as tags (kubernetes.io/cluster/<infraID>: owned; installer
+# release-4.22 pkg/asset/manifests/dns.go), which the ingress operator resolves through the AWS
+# resource tagging API — a lookup that can fail in the ISO partitions. Setting these replaces the
+# zone with an explicit {id: ...} (a leading /hostedzone/ is stripped); aws_public_zone_id only
+# matters for ocp_cluster_publish: External. Still applied when ingress_dns_management_policy is
+# Unmanaged (ISO-F): harmless, the operator does not call Route 53 either way. Both empty: the file
+# is untouched.
+aws_private_zone_id: ''
+aws_public_zone_id: ''

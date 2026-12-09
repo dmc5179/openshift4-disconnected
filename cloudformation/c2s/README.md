@@ -84,6 +84,9 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
 9. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`). In ISO-F
    the default IngressController is `dnsManagementPolicy: Unmanaged` (`ingress_dns_management_policy`),
    because the ingress operator's Route 53 calls fail there, so this record is always yours to make.
+   With `aws_private_zone_id` (and `aws_public_zone_id` for External) set, the ingress operator
+   manages `*.apps` in those zones itself; otherwise `*.apps` is yours to create, as now — the
+   operator finds the private zone by the installer's tags, which can fail in the ISO partitions.
 
 The region CA and the installer's `IsSecretRegion()`: the installer copies `additionalTrustBundle`
 into the cloud-provider-config `ca-bundle.pem` and the bootstrap's `/opt/openshift/tls/cloud-ca-cert.pem`

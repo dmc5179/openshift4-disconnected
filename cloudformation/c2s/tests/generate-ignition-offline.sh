@@ -145,5 +145,68 @@ jq -r '.storage.files[] | select(.path == "/opt/openshift/tls/cloud-ca-cert.pem"
 check "bootstrap cloud-ca-cert.pem = the trust bundle" "Test Region CA Test Extra1 CA Test Extra2 CA" "$(subjects "$d/boot.pem")"
 check "bootstrap cloud-ca-cert.pem mode 0600" 384 "$(jq '.storage.files[] | select(.path == "/opt/openshift/tls/cloud-ca-cert.pem") | .mode' "$d/ign/bootstrap.ign")"
 
+echo "== cluster-dns-02-config.yml hosted zone override"
+# The role's tasks are extracted from main.yml by name, so the test follows edits to the role.
+dns_tasks=$(yq -o json '[.[] | select(.name | test("^AWS DNS zone override"))]' "$role/tasks/main.yml" | jq -c .)
+check "DNS override tasks extracted from main.yml" "$(grep -c 'name: AWS DNS zone override' "$role/tasks/main.yml")" \
+  "$(echo "$dns_tasks" | jq 'length')"
+cat > "$d/dns.yml" <<EOF
+- hosts: localhost
+  gather_facts: false
+  vars_files: [$role/defaults/main.yml]
+  tasks: $dns_tasks
+EOF
+# The installer's shape (config.openshift.io/v1 DNS, name cluster; publicZone as for publish
+# External, privateZone by tags).
+cat > "$d/dns-manifest.yml" <<'EOF'
+apiVersion: config.openshift.io/v1
+kind: DNS
+metadata:
+  creationTimestamp: null
+  name: cluster
+spec:
+  baseDomain: c.example.com
+  publicZone:
+    id: Z111
+  privateZone:
+    tags:
+      kubernetes.io/cluster/c-a1b2c: owned
+      Name: c-a1b2c-int
+status: {}
+EOF
+dnsrun() { # dnsrun [extra -e json] -> run the extracted tasks on a fresh copy of the fake manifest
+  rm -rf "$d/dnsrun"; mkdir -p "$d/dnsrun/manifests"
+  cp "$d/dns-manifest.yml" "$d/dnsrun/manifests/cluster-dns-02-config.yml"
+  ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/dns.yml" \
+    -e @"$d/vars.yml" -e ignition_configs="$d/dnsrun" ${1:+-e "$1"} > "$d/log" 2>&1
+}
+dnsfile="$d/dnsrun/manifests/cluster-dns-02-config.yml"
+
+dnsrun; check "(a) both vars empty: playbook succeeds" 0 "$?"
+cmp -s "$d/dns-manifest.yml" "$dnsfile" && r=identical || r=differ
+check "(a) both vars empty: file byte-identical" identical "$r"
+
+dnsrun '{"aws_private_zone_id": "/hostedzone/ZPRIV"}'; check "(b) private only: playbook succeeds" 0 "$?"
+lint "$dnsfile"; check "(b) output is valid YAML" "" "$(cat "$d/lint")"
+check "(b) privateZone.id from /hostedzone/ZPRIV" ZPRIV "$(yq '.spec.privateZone.id' "$dnsfile")"
+check "(b) privateZone tags dropped" null "$(yq '.spec.privateZone.tags' "$dnsfile")"
+check "(b) publicZone unchanged" Z111 "$(yq '.spec.publicZone.id' "$dnsfile")"
+check "(b) baseDomain unchanged" c.example.com "$(yq '.spec.baseDomain' "$dnsfile")"
+
+dnsrun '{"aws_private_zone_id": "ZPRIV2", "aws_public_zone_id": "/hostedzone/ZPUB"}'
+check "(c) both set: playbook succeeds" 0 "$?"
+lint "$dnsfile"; check "(c) output is valid YAML" "" "$(cat "$d/lint")"
+check "(c) privateZone.id" ZPRIV2 "$(yq '.spec.privateZone.id' "$dnsfile")"
+check "(c) publicZone.id from /hostedzone/ZPUB" ZPUB "$(yq '.spec.publicZone.id' "$dnsfile")"
+check "(c) privateZone tags dropped" null "$(yq '.spec.privateZone.tags' "$dnsfile")"
+
+rm -rf "$d/dnsrun"; mkdir -p "$d/dnsrun/manifests"
+ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, -c local "$d/dns.yml" \
+  -e @"$d/vars.yml" -e ignition_configs="$d/dnsrun" -e '{"aws_private_zone_id": "/hostedzone/ZPRIV"}' \
+  > "$d/log" 2>&1 && r=ok || r=fail
+check "(d) DNS manifest missing: playbook fails" fail "$r"
+check "(d) fail message names the missing file" yes \
+  "$(grep -q 'cluster-dns-02-config.yml does not exist' "$d/log" && echo yes || echo no)"
+
 echo "failures: $fails"
 exit "$fails"

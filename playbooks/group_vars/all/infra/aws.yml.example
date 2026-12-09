@@ -30,6 +30,14 @@ region_ca: ''
 # calls fail there) and Managed elsewhere; *.apps is created by hand either way.
 #ingress_dns_management_policy: Unmanaged
 
+# Optional: explicit Route 53 hosted zone IDs, instead of the installer's private-zone tags, which the
+# ingress operator resolves through the AWS resource tagging API (that lookup can fail in the ISO
+# partitions). Set the private zone that serves <cluster>.<base_domain>; the public zone only matters
+# for ocp_cluster_publish: External. A leading /hostedzone/ is stripped. Leave both empty to keep the
+# installer's output as is.
+#aws_private_zone_id: '/hostedzone/Z0123456789ABCDEFGHIJ'
+#aws_public_zone_id: '/hostedzone/Z0ABCDEFGHIJKLMN'
+
 # install-config serviceEndpoints are built from aws_region for every ISO partition (generate_ignition
 # defaults: aws_iso_partitions). Set this only to override them, for example:
 #aws_service_endpoints:
