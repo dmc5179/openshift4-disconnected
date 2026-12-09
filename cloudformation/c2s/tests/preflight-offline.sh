@@ -43,6 +43,16 @@ all_offers() { # every type in every listed zone
 }
 stacks='{"results":[{"cloudformation":{"t1-vpc":{"stack_outputs":{"VpcId":"vpc-1","PrivateSubnetIds":"subnet-a,subnet-b,subnet-c","PublicSubnetIds":"subnet-d,subnet-e,subnet-f"}}}},{"cloudformation":{"t1-security":{"stack_outputs":{"MasterSecurityGroupId":"sg-m","WorkerSecurityGroupId":"sg-w"}}}}]}'
 nostacks='{"results":[{"cloudformation":{}},{"cloudformation":{}}]}'
+# aws_nlb_security_groups: the cloudformation_info loop then also reads <id>-infra (a third result),
+# whose outputs feed 03's NLB security group IDs.
+lbsg_infra='{"cloudformation":{"t1-infra":{"stack_outputs":{"InternalLbSecurityGroupId":"sg-0intlb0000000001","ExternalLbSecurityGroupId":"sg-0extlb0000000001"}}}}'
+stacks_lbsg="${stacks%"]}"},$lbsg_infra]}"
+# Publish=Internal: 02 creates only the internal NLB security group, so it has no
+# ExternalLbSecurityGroupId output (02's UseExtNlbSg condition).
+lbsg_infra_int='{"cloudformation":{"t1-infra":{"stack_outputs":{"InternalLbSecurityGroupId":"sg-0intlb0000000001"}}}}'
+stacks_lbsg_int="${stacks%"]}"},$lbsg_infra_int]}"
+# 02 not created yet: the third result is empty, so 03 has no IDs and stays pending.
+stacks_lbsg_pending="${stacks%"]}"},{\"cloudformation\":{}}]}"
 ami='{"images":[{"image_id":"ami-0123456789abcdef0","state":"available","name":"rhcos-422-test"}]}'
 vpce='{"service_names":["com.amazonaws.us-east-1.s3","com.amazonaws.us-east-1.ec2","com.amazonaws.us-east-1.elasticloadbalancing"]}'
 # All three instance profiles found (one result per loop item, non-empty list = found).
@@ -65,6 +75,11 @@ run() { # run <name> <expect ok|fail> <extra-vars json>
 }
 param() { # param <file> <key> -> value
   jq -r --arg k "$2" '.[] | select(.ParameterKey == $k) | .ParameterValue' "$work/params/$1.json"
+}
+hasparam() { # hasparam <file> <key> -> yes when the file has an entry with that ParameterKey. param
+  # can't tell a missing key from an empty value, which matters for the NLB security group IDs.
+  [ "$(jq --arg k "$2" '[.[] | select(.ParameterKey == $k)] | length' "$work/params/$1.json")" -gt 0 ] \
+    && echo yes || echo no
 }
 check() { # check <description> <expected> <actual>
   if [ "$2" = "$3" ]; then echo "  ok   $1"; else echo "  FAIL $1: expected '$2', got '$3'"; fails=$((fails + 1)); fi
@@ -244,6 +259,47 @@ run "instance profiles not found only warn" ok "$(base "$(azs a b c)" "$(offers 
   '"cf_profile_info":{"results":[{"iam_instance_profiles":[]},{"failed":true},{"iam_instance_profiles":[]}]}')"
 check "warning names the missing profiles" yes "$(grep -q 'not found: openshift4-bootstrap-profile, openshift4-master-profile, openshift4-worker-profile' <<<"$last_out" && echo yes || echo no)"
 check "warning says how to fix" yes "$(grep -q 'iam_roles.yaml creates the default names' <<<"$last_out" && echo yes || echo no)"
+
+# aws_nlb_security_groups: 02 carries NlbSecurityGroups/VpcCidr (+ ExternalApiAllowedCidr when
+# external) and 03 carries the NLB security group IDs read from 02's outputs; until 02 exists 03
+# stays pending. Flag off (the default) must leave both files byte-identical to before.
+run "NLB security groups on, external" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks_lbsg" '"aws_nlb_security_groups":true')"
+check "02 NlbSecurityGroups" yes "$(param t1-infra NlbSecurityGroups)"
+check "02 VpcCidr" 10.0.0.0/16 "$(param t1-infra VpcCidr)"
+check "02 ExternalApiAllowedCidr" 203.0.113.0/24 "$(param t1-infra ExternalApiAllowedCidr)"
+check "03 InternalLbSecurityGroupId from 02's outputs" sg-0intlb0000000001 "$(param t1-security InternalLbSecurityGroupId)"
+check "03 ExternalLbSecurityGroupId from 02's outputs" sg-0extlb0000000001 "$(param t1-security ExternalLbSecurityGroupId)"
+check "03 not pending" no "$(grep -q 'pending: needs stack t1-infra' <<<"$last_out" && echo yes || echo no)"
+
+run "NLB security groups on, internal" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks_lbsg_int" '"aws_nlb_security_groups":true,"ocp_cluster_publish":"Internal"')"
+check "02 NlbSecurityGroups" yes "$(param t1-infra NlbSecurityGroups)"
+check "02 VpcCidr" 10.0.0.0/16 "$(param t1-infra VpcCidr)"
+check "02 has no ExternalApiAllowedCidr" no "$(hasparam t1-infra ExternalApiAllowedCidr)"
+check "03 InternalLbSecurityGroupId" sg-0intlb0000000001 "$(param t1-security InternalLbSecurityGroupId)"
+# An internal 02 has no ExternalLbSecurityGroupId output, so the key is written empty, not absent.
+check "03 ExternalLbSecurityGroupId present" yes "$(hasparam t1-security ExternalLbSecurityGroupId)"
+check "03 ExternalLbSecurityGroupId empty" "" "$(param t1-security ExternalLbSecurityGroupId)"
+
+run "NLB security groups on, 02 outputs missing" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks_lbsg_pending" '"aws_nlb_security_groups":true')"
+check "02 written" yes "$([ -f "$work/params/t1-infra.json" ] && echo yes || echo no)"
+check "03 not written" no "$([ -f "$work/params/t1-security.json" ] && echo yes || echo no)"
+check "next steps say 03 waits for t1-infra with NlbSecurityGroups=yes" yes \
+  "$(grep -q 'pending: needs stack t1-infra created with NlbSecurityGroups=yes' <<<"$last_out" && echo yes || echo no)"
+
+run "NLB security groups off (default)" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks")"
+check "02 has no NlbSecurityGroups" no "$(hasparam t1-infra NlbSecurityGroups)"
+check "02 has no VpcCidr" no "$(hasparam t1-infra VpcCidr)"
+check "02 has no InternalLbSecurityGroupId" no "$(hasparam t1-infra InternalLbSecurityGroupId)"
+check "02 has no ExternalLbSecurityGroupId" no "$(hasparam t1-infra ExternalLbSecurityGroupId)"
+check "03 has no NlbSecurityGroups" no "$(hasparam t1-security NlbSecurityGroups)"
+check "03 has no InternalLbSecurityGroupId" no "$(hasparam t1-security InternalLbSecurityGroupId)"
+check "03 has no ExternalLbSecurityGroupId" no "$(hasparam t1-security ExternalLbSecurityGroupId)"
+mkdir "$work/flag-off" && cp "$work/params/t1-infra.json" "$work/params/t1-security.json" "$work/flag-off/"
+run "NLB security groups explicitly false" ok "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"aws_nlb_security_groups":false')"
+check "02 byte-identical with the flag off and false" same \
+  "$(cmp -s "$work/flag-off/t1-infra.json" "$work/params/t1-infra.json" && echo same || echo different)"
+check "03 byte-identical with the flag off and false" same \
+  "$(cmp -s "$work/flag-off/t1-security.json" "$work/params/t1-security.json" && echo same || echo different)"
 
 echo "failures: $fails"
 exit "$fails"
