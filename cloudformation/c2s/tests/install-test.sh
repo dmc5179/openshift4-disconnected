@@ -281,23 +281,29 @@ alias_record() { # alias_record <zone-id> <record-name> <lb-zone-id> <lb-dns>
 }
 
 purge_records() { # purge_records <zone-id> <apps yes|no>: delete the records this script makes
-  local z=$1 apps=$2 pat="Name=='api.$dom.' || Name=='api-int.$dom.'"
-  [ "$apps" = yes ] && pat+=" || Name=='*.apps.$dom.'"
+  # Filtered with jq, not JMESPath: Route 53 returns a wildcard name as "\052.apps...", not "*.apps...".
+  local z=$1 apps=$2 names
+  names=$(jq -nc --arg d "$dom." --arg apps "$apps" \
+    '["api.\($d)", "api-int.\($d)"] + (if $apps == "yes" then ["*.apps.\($d)", "\\052.apps.\($d)"] else [] end)')
   if ! $yes; then
-    dry aws route53 list-resource-record-sets --hosted-zone-id "$z" --query "ResourceRecordSets[$pat]"
+    dry aws route53 list-resource-record-sets --hosted-zone-id "$z" --query ResourceRecordSets --output json
+    echo "  (records named one of $names)"
     dry aws route53 change-resource-record-sets --hosted-zone-id "$z" \
       --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":"<each record matched above>"}]}'
     return 0
   fi
   aws route53 get-hosted-zone --id "$z" >/dev/null 2>&1 || { echo "gone: zone $z"; return 0; }
-  local batch
+  local sets batch rc=0
+  sets=$(aws route53 list-resource-record-sets --hosted-zone-id "$z" --query ResourceRecordSets \
+    --output json) || { echo "WARN: could not list the records in zone $z"; return 1; }
   while read -r batch; do
     [ -n "$batch" ] || continue
     run aws route53 change-resource-record-sets --hosted-zone-id "$z" --change-batch "$batch" \
-      || echo "WARN: could not delete a record in zone $z"
-  done < <(aws route53 list-resource-record-sets --hosted-zone-id "$z" \
-      --query "[ResourceRecordSets[$pat]]" --output json \
-      | jq -c '.[]? | {Changes:[{Action:"DELETE",ResourceRecordSet:.}]}')
+      || { echo "WARN: could not delete a record in zone $z"; rc=1; }
+  done < <(jq -c --argjson n "$names" \
+      '.[] | select(.Name as $x | $n | index($x)) | {Changes:[{Action:"DELETE",ResourceRecordSet:.}]}' \
+      <<<"$sets")
+  return "$rc"
 }
 
 worker_stacks() { # worker_stacks: the worker stack names, from the preflight's parameter files
@@ -551,8 +557,12 @@ stage_teardown() {
   local zid
   teardown_done=true
   # 1. The cluster's own resources (instances, load balancer registrations, ...).
-  run timeout 40m "$openshift_install" destroy cluster --dir "$ign_dir" \
-    || echo "WARN: destroy cluster failed; the leftover check below reports what is left"
+  if $yes && [ ! -f "$ign_dir/metadata.json" ]; then
+    echo "skip: destroy cluster (no $ign_dir/metadata.json: ignition never ran or was already removed)"
+  else
+    run timeout 40m "$openshift_install" destroy cluster --dir "$ign_dir" \
+      || echo "WARN: destroy cluster failed; the leftover check below reports what is left"
+  fi
   # 2. Stacks in reverse creation order (teardown.sh): workers, masters, security, infra, vpc, iam.
   local s
   while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
@@ -562,8 +572,12 @@ stage_teardown() {
   done
   $do_iam && { cfn_delete "$infrastructure_id-iam" || echo "WARN: $infrastructure_id-iam not deleted"; }
   # 3. The ignition bucket.
-  run aws s3 rm --recursive --only-show-errors "s3://$bucket"
-  run aws s3api delete-bucket --bucket "$bucket" || echo "WARN: bucket $bucket not deleted"
+  if $yes && ! aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+    echo "gone: bucket $bucket"
+  else
+    run aws s3 rm --recursive --only-show-errors "s3://$bucket"
+    run aws s3api delete-bucket --bucket "$bucket" || echo "WARN: bucket $bucket not deleted"
+  fi
   # 4. DNS. A --teardown-only run has no zone IDs from the earlier run, so find them: the private
   #    zone this script creates carries the comment "c2s-install-test <infra>". Records first
   #    (Route 53 refuses to delete a zone that still has them), then the zone if this script made it.

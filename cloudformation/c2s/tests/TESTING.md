@@ -3,6 +3,8 @@
 Goal: verify everything that can be verified in commercial AWS or GovCloud, so that what's left
 unverified is only what exists solely in the ISO regions (`us-iso-*`, `us-isob-*`, `us-isof-*`).
 
+Status 2026-12-09 (I2), commercial `us-east-2`: `install-test.sh --yes --stop-after dns` (External, NLB security groups on) passes bucket, vpc, infra-security and dns in about 10 minutes: the private zone is attached to the VPC with the installer's tags (`Name=<infra>-int`, `kubernetes.io/cluster/<infra>=owned`), `api`/`api-int` alias the internal NLB and the public `api` the external NLB, each NLB has one security group, and no key or pull-secret material reached the output or stage logs. A separate `--teardown-only` run found the zones by name and comment and left nothing behind (checked independently). The first teardown exposed a bad record filter (fixed: records are matched in jq, including Route 53's `\052` wildcard form). T46's full `--yes` run (a cluster) is still to do.
+
 Status 2026-12-09: `generate_ignition` run for real against `us-east-2` with 4.22.18 (no AWS resources created): the built-in output callback works, the infra ID is rewritten everywhere including `cluster-api/`, `aws-creds` is written as `stringData`, the DNS config carries the public zone ID and the installer's tag-based private zone, and `aws_private_zone_id` / `aws_public_zone_id` replace them with explicit IDs that `create ignition-configs` accepts.
 
 Status 2026-12-07, commercial `us-east-2`: all eight `stack-test.sh` scenarios pass, including `nlb-sg` and `nlb-sg-external` (T40, T41; NLBs created with one security group each, master rules sourced from them) and the new negative Rule (T42); results in `results/20261207-203744-us-east-2/`. Every test resource was deleted.
