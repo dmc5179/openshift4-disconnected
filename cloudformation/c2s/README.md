@@ -80,13 +80,22 @@ aws cloudformation create-stack --stack-name <stack> --template-body file://<tem
 7. `06_cluster_worker_node.yaml` once per worker parameter file (the docs require at least two
    compute machines during installation).
 8. After `openshift-install wait-for bootstrap-complete`: rerun step 6 with
-   `-e cf_targets_bootstrap_state=absent`, then delete the 04 stack.
+   `-e cf_targets_bootstrap_state=absent`, then delete the 04 stack. Then approve the compute
+   nodes' pending CSRs — run this in a loop every 30 s until both workers are `Ready`:
+
+   ```bash
+   oc get csr -o go-template='{{range .items}}{{if not .status}}{{.metadata.name}}{{"\n"}}{{end}}{{end}}' | xargs -r oc adm certificate approve
+   ```
 9. `*.apps` → the router's load balancer (`oc -n openshift-ingress get svc router-default`). In ISO-F
    the default IngressController is `dnsManagementPolicy: Unmanaged` (`ingress_dns_management_policy`),
    because the ingress operator's Route 53 calls fail there, so this record is always yours to make.
    With `aws_private_zone_id` (and `aws_public_zone_id` for External) set, the ingress operator
    manages `*.apps` in those zones itself; otherwise `*.apps` is yours to create, as now — the
    operator finds the private zone by the installer's tags, which can fail in the ISO partitions.
+   Where tag lookup works (commercial, tested 2026-12-07), the installer's DNS config names the
+   public zone by ID and the private zone by tags (`Name <infra_id>-int`,
+   `kubernetes.io/cluster/<infra_id>: owned`): create the private zone with exactly those tags (and have the public zone exist, for External) and the ingress operator
+   manages `*.apps` itself, with no record to create by hand.
 
 The region CA and the installer's `IsSecretRegion()`: the installer copies `additionalTrustBundle`
 into the cloud-provider-config `ca-bundle.pem` and the bootstrap's `/opt/openshift/tls/cloud-ca-cert.pem`
@@ -97,6 +106,42 @@ does both, after `create manifests` and after `create ignition-configs`, so uplo
 after the role has finished.
 `additionalTrustBundlePolicy` stays at its default in every region: AWS API clients read the CA from
 `ca-bundle.pem`, and nodes from `user-ca-bundle`, whatever the policy.
+
+## Teardown
+
+The order that works, leaving nothing behind:
+
+1. `openshift-install destroy cluster --dir <ignition_configs>` first. It deletes what the cluster
+   created itself and CloudFormation doesn't know about: the router's load balancer and its security
+   groups, the image registry's S3 bucket, the Route 53 records it manages, the private hosted zone
+   when it carries the `kubernetes.io/cluster/<infra_id>: owned` tag, and the EBS volumes of PVCs.
+   It also deletes cluster-tagged resources the stacks created; that is fine.
+2. Delete the stacks in reverse order — every 06 worker stack, then 05 masters, 03 security,
+   02 infra, 01 vpc (04 bootstrap is already gone after step 8). Deleting a stack whose resources
+   `destroy` already removed succeeded every time:
+
+   ```bash
+   aws cloudformation delete-stack --stack-name <stack>
+   aws cloudformation wait stack-delete-complete --stack-name <stack>
+   # repeat for every 06 worker stack, then the 05, 03, 02 and 01 stacks, in that order
+   ```
+
+3. Delete the `iam_roles.yaml` stack only if no other cluster in the account uses the shared
+   `openshift4-*` roles.
+4. Empty and delete the bootstrap ignition S3 bucket (`cf_bootstrap_ignition_location`):
+
+   ```bash
+   aws s3 rm s3://<bucket> --recursive
+   aws s3api delete-bucket --bucket <bucket> --region <region>
+   ```
+
+5. Delete the DNS records you created by hand in zones you keep: the public zone's `api` and
+   `*.apps` records, if `destroy` did not.
+6. Delete the local `ignition_configs` directory: it contains the cluster's root AWS credentials
+   (`openshift/99_cloud-creds-secret.yaml`, embedded in `bootstrap.ign`) and the pull secret.
+
+`cloudformation/c2s/tests/install-test.sh` is an end-to-end test runner that walks the Order and
+Teardown steps.
 
 ## Egress: nat, nat-shared or none
 
