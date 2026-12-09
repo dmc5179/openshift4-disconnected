@@ -2,7 +2,11 @@
 # Node security groups for the install_aws.yaml path, with the same rules as the CloudFormation path
 # (03_cluster_security.yaml and 04's bootstrap group): see templates/security-group-rules.yml.j2.
 # The groups used to allow every protocol and port from 0.0.0.0/0. There is no load balancer group:
-# NLBs take no security groups (ISO-region NLBs can't), so access is controlled on the nodes.
+# this path creates its NLBs without security groups, so access is controlled on the node security
+# groups (NLBs in every ISO region do accept security groups, so this is a design choice, not a
+# region limit). NLB security groups are available on the CloudFormation path (aws_nlb_security_groups,
+# 02's NlbSecurityGroups); they are not wired on this one because community.aws elb_network_lb 11.x
+# (checked 11.2.2) has no security-group option (P20).
 
 - name: Render the security group rules
   ansible.builtin.set_fact:
