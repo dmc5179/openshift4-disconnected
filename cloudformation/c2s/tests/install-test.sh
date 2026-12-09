@@ -459,11 +459,12 @@ stage_nodes() {
   preflight || return 1
   # 04 and 05 are independent: create and wait for both in parallel.
   if $yes; then
-    local rb=0 rm_=0
-    cfn_create "$infrastructure_id-bootstrap" 04_cluster_bootstrap.yaml & rb=$!
-    cfn_create "$infrastructure_id-masters" 05_cluster_master_nodes.yaml & rm_=$!
-    wait "$rb" || rb=1
-    wait "$rm_" || rm_=1
+    # Separate PID and result variables: a successful wait leaves the PID (non-zero) in place.
+    local pb pm rb=0 rm_=0
+    cfn_create "$infrastructure_id-bootstrap" 04_cluster_bootstrap.yaml & pb=$!
+    cfn_create "$infrastructure_id-masters" 05_cluster_master_nodes.yaml & pm=$!
+    wait "$pb" || rb=1
+    wait "$pm" || rm_=1
     [ "$rb" = 0 ] && created_stacks+=("$infrastructure_id-bootstrap")
     [ "$rm_" = 0 ] && created_stacks+=("$infrastructure_id-masters")
     if [ "$rb" != 0 ] || [ "$rm_" != 0 ]; then
@@ -587,7 +588,9 @@ stage_teardown() {
   # 2. Stacks in reverse creation order (teardown.sh): workers, masters, security, infra, vpc, iam.
   local s
   while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
-  for s in "$infrastructure_id-masters" "$infrastructure_id-security" "$infrastructure_id-infra"; do
+  # -bootstrap too: a run that fails or stops before the bootstrap stage still has it.
+  for s in "$infrastructure_id-bootstrap" "$infrastructure_id-masters" "$infrastructure_id-security" \
+           "$infrastructure_id-infra"; do
     cfn_delete "$s" || echo "WARN: $s not deleted"
   done
   # An existing VPC (cf_existing_vpc) belongs to someone else: never delete it.
