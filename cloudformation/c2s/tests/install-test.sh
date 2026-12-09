@@ -11,7 +11,8 @@
 #   iam             only with --iam: <infra>-iam from iam_roles.yaml (IgnitionBucketName from
 #                   cf_bootstrap_ignition_location)
 #   bucket          create the ignition bucket if missing, block public access
-#   vpc             preflight + create <infra>-vpc (01)
+#   vpc             preflight + create <infra>-vpc (01). With cf_existing_vpc: true in the vars file,
+#                   preflight only: no 01 stack, the VPC is vpc_id (and teardown never deletes it)
 #   infra-security  preflight + create <infra>-infra (02), preflight again + create
 #                   <infra>-security (03: its file is pending until 02 exists)
 #   dns             private zone <cluster>.<base> in the VPC (unless aws_private_zone_id), alias
@@ -100,6 +101,13 @@ mirror_base=$(vget mirror_base)
 aws_private_zone_id=$(vget aws_private_zone_id)
 aws_public_zone_id=$(vget aws_public_zone_id)
 openshift_install=$(vget openshift_install openshift-install)
+# cf_existing_vpc (A32): no 01 stack; vpc_id names the VPC (the playbooks also take private_subnet_ids,
+# public_subnet_ids for External, and vpc_cidr; their preflight checks them).
+case $(vget cf_existing_vpc false | tr "[:upper:]" "[:lower:]") in
+  true|yes|on|1) existing_vpc=true ;;
+  *) existing_vpc=false ;;
+esac
+vpc_id=$(vget vpc_id)
 
 missing=()
 [ -n "$infrastructure_id" ] || missing+=(infrastructure_id)
@@ -110,6 +118,7 @@ missing=()
 [ -n "$cf_params_dir" ] || missing+=(cf_params_dir)
 [ -n "$cf_bootstrap_ignition_location" ] || missing+=(cf_bootstrap_ignition_location)
 [ -n "$mirror_base" ] || missing+=(mirror_base)
+$existing_vpc && { [ -n "$vpc_id" ] || missing+=("vpc_id (cf_existing_vpc is true)"); }
 [ "${#missing[@]}" -eq 0 ] || { echo "missing required variables: ${missing[*]}" >&2; exit 2; }
 case $worker_count in ''|*[!0-9]*) echo "worker_count must be a number, got '$worker_count'" >&2; exit 2 ;; esac
 
@@ -356,8 +365,20 @@ stage_bucket() {
     || return 1
 }
 
+vpc_ref() { # the cluster's VPC ID: vpc_id with cf_existing_vpc, else the 01 stack's output
+  if $existing_vpc; then echo "$vpc_id"; else out "$infrastructure_id-vpc" VpcId; fi
+}
+
 stage_vpc() {
   preflight || return 1
+  if $existing_vpc; then
+    # The preflight has checked vpc_id, the subnets and vpc_cidr and written no 01 file.
+    echo "existing VPC $vpc_id (cf_existing_vpc): no $infrastructure_id-vpc stack"
+    if $yes && [ -e "$cf_params_dir/$infrastructure_id-vpc.json" ]; then
+      echo "FAIL the preflight wrote $infrastructure_id-vpc.json although cf_existing_vpc is true"; return 1
+    fi
+    return 0
+  fi
   cfn_create "$infrastructure_id-vpc" 01_vpc.yaml
 }
 
@@ -380,7 +401,7 @@ stage_dns() {
   elif $yes; then
     priv_zone=$(aws route53 create-hosted-zone --name "$dom" \
       --caller-reference "install-test-$(date +%s)" \
-      --vpc "VPCRegion=$aws_region,VPCId=$(out "$infrastructure_id-vpc" VpcId)" \
+      --vpc "VPCRegion=$aws_region,VPCId=$(vpc_ref)" \
       --hosted-zone-config "Comment=c2s-install-test $infrastructure_id" \
       --query HostedZone.Id --output text | sed 's|/hostedzone/||') || return 1
     zone_created=true
@@ -390,7 +411,7 @@ stage_dns() {
   else
     priv_zone="<private-zone-id>"
     dry aws route53 create-hosted-zone --name "$dom" --caller-reference "install-test-<ts>" \
-      --vpc "VPCRegion=$aws_region,VPCId=$(out "$infrastructure_id-vpc" VpcId)" \
+      --vpc "VPCRegion=$aws_region,VPCId=$(vpc_ref)" \
       --hosted-zone-config "Comment=c2s-install-test $infrastructure_id" \
       --query HostedZone.Id --output text
     dry aws route53 change-tags-for-resource --resource-type hostedzone --resource-id "$priv_zone" \
@@ -566,10 +587,15 @@ stage_teardown() {
   # 2. Stacks in reverse creation order (teardown.sh): workers, masters, security, infra, vpc, iam.
   local s
   while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
-  for s in "$infrastructure_id-masters" "$infrastructure_id-security" \
-           "$infrastructure_id-infra" "$infrastructure_id-vpc"; do
+  for s in "$infrastructure_id-masters" "$infrastructure_id-security" "$infrastructure_id-infra"; do
     cfn_delete "$s" || echo "WARN: $s not deleted"
   done
+  # An existing VPC (cf_existing_vpc) belongs to someone else: never delete it.
+  if $existing_vpc; then
+    echo "kept: existing VPC $vpc_id (cf_existing_vpc)"
+  else
+    cfn_delete "$infrastructure_id-vpc" || echo "WARN: $infrastructure_id-vpc not deleted"
+  fi
   $do_iam && { cfn_delete "$infrastructure_id-iam" || echo "WARN: $infrastructure_id-iam not deleted"; }
   # 3. The ignition bucket.
   if $yes && ! aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
