@@ -43,6 +43,8 @@ echo "== install_aws.yaml security group rules match 03"
 "$here/sg-parity.sh" || rc=1
 echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (offline)"
 "$here/generate-ignition-offline.sh" || rc=1
+echo "== generate_ignition: aws-creds stringData + infra-ID rewrite (offline)"
+"$here/ignition-fixes-offline.sh" || rc=1
 echo "== install_aws.yaml: node plan, asserts, bootstrap removal (offline)"
 "$here/install-aws-offline.sh" || rc=1
 echo "== install_aws.yaml preflight (offline, fake AWS answers)"
