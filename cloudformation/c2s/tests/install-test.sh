@@ -1,0 +1,735 @@
+#!/usr/bin/env bash
+# Full UPI install test through the c2s CloudFormation path (cloudformation/c2s/), driven by the
+# repo playbooks: the 01-06 + iam_roles.yaml stacks, DNS, ignition, nodes, bootstrap, install,
+# verify and teardown. This is the L2 run book (TESTING.md) in script form; each stage is one
+# step of the "Order" section in cloudformation/c2s/README.md.
+#
+#   install-test.sh --vars <extra-vars.yml> --inventory <hosts> [--yes] [--stop-after <stage>]
+#                   [--from <stage>] [--teardown-only] [--keep] [--iam] [--log-dir <dir>]
+#
+# Stages, in order:
+#   iam             only with --iam: <infra>-iam from iam_roles.yaml (IgnitionBucketName from
+#                   cf_bootstrap_ignition_location)
+#   bucket          create the ignition bucket if missing, block public access
+#   vpc             preflight + create <infra>-vpc (01)
+#   infra-security  preflight + create <infra>-infra (02), preflight again + create
+#                   <infra>-security (03: its file is pending until 02 exists)
+#   dns             private zone <cluster>.<base> in the VPC (unless aws_private_zone_id), alias
+#                   api-int and api to the internal NLB; External: api in the public zone to the
+#                   external NLB; NLB names and zone IDs come from 02's outputs
+#   ignition        generate_ignition.yaml; metadata.json infraID must match infrastructure_id
+#   nodes           upload bootstrap.ign, preflight, create -bootstrap and -masters in parallel,
+#                   register targets, one -worker-N stack per -worker-N.json parameter file
+#   bootstrap       wait-for bootstrap-complete, drop the bootstrap from the target groups
+#                   (cf_targets_bootstrap_state=absent), delete the -bootstrap stack
+#   install         approve pending CSRs every 30 s in the background, wait-for install-complete
+#                   (timeout), then the *.apps alias records (README "Order" step 9, apps.sh)
+#   verify          clusteroperators, node counts, target-group health
+#   teardown        destroy cluster, stacks in reverse, bucket, DNS, local ignition dir, leftover
+#                   check. Skipped with --keep; also run with --teardown-only. A --yes run reaches
+#                   it through the EXIT/INT/TERM trap, also after a failed stage, unless --keep or
+#                   --stop-after ended the run. --teardown-only finds the zones by name and comment.
+#
+# Credentials come from the environment (the caller loads them); the script never prints them:
+# ansible-playbook runs without -v and all command output is piped through a redactor before it
+# reaches a log or the screen (pullSecret/auths values, AWS access-key shapes, and any line
+# containing "password" — wait-for install-complete prints the kubeadmin password). Without
+# --yes nothing is called: every aws/ansible/openshift-install command is printed with
+# placeholders where a value would come from AWS, and the run exits 0.
+# Exit code: the number of failed checks, like stack-test.sh.
+
+# The stage functions and helpers are only reached through the dynamic "stage_$s" dispatch,
+# so shellcheck sees them as never invoked.
+# shellcheck disable=SC2329
+set -uo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+c2s=$(dirname "$here")
+repo=$(dirname "$(dirname "$c2s")")
+playbooks=$repo/playbooks
+
+usage() { sed -n '2,34p' "$0"; }
+
+# ---------------------------------------------------------------- options
+vars_file=""
+inventory=""
+yes=false
+stop_after=""
+from_stage=""
+teardown_only=false
+keep=false
+do_iam=false
+log_dir=""
+
+while [ $# -gt 0 ]; do
+  case $1 in
+    --vars) vars_file=$2; shift 2 ;;
+    --inventory) inventory=$2; shift 2 ;;
+    --yes) yes=true; shift ;;
+    --stop-after) stop_after=$2; shift 2 ;;
+    --from) from_stage=$2; shift 2 ;;
+    --teardown-only) teardown_only=true; shift ;;
+    --keep) keep=true; shift ;;
+    --iam) do_iam=true; shift ;;
+    --log-dir) log_dir=$2; shift 2 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+[ -n "$vars_file" ] && [ -n "$inventory" ] || { echo "--vars and --inventory are required" >&2; usage >&2; exit 2; }
+[ -f "$vars_file" ] || { echo "vars file not found: $vars_file" >&2; exit 2; }
+
+# ---------------------------------------------------------------- variables from the vars file
+vget() { # vget <yaml-key> [default]
+  local v
+  v=$(yq -r ".$1 // \"${2-}\"" "$vars_file") || { echo "cannot read .$1 from $vars_file" >&2; exit 2; }
+  [ "$v" = null ] && v=${2-}
+  printf '%s' "$v"
+}
+infrastructure_id=$(vget infrastructure_id)
+aws_region=$(vget aws_region)
+ocp_cluster_name=$(vget ocp_cluster_name)
+ocp_base_domain=$(vget ocp_base_domain)
+ocp_cluster_publish=$(vget ocp_cluster_publish)
+publish=$(printf '%s' "$ocp_cluster_publish" | tr '[:upper:]' '[:lower:]')
+worker_count=$(vget worker_count 2)
+master_count=$(vget master_count 3)
+cf_params_dir=$(vget cf_params_dir)
+cf_bootstrap_ignition_location=$(vget cf_bootstrap_ignition_location)
+mirror_base=$(vget mirror_base)
+aws_private_zone_id=$(vget aws_private_zone_id)
+aws_public_zone_id=$(vget aws_public_zone_id)
+openshift_install=$(vget openshift_install openshift-install)
+
+missing=()
+[ -n "$infrastructure_id" ] || missing+=(infrastructure_id)
+[ -n "$aws_region" ] || missing+=(aws_region)
+[ -n "$ocp_cluster_name" ] || missing+=(ocp_cluster_name)
+[ -n "$ocp_base_domain" ] || missing+=(ocp_base_domain)
+[ -n "$ocp_cluster_publish" ] || missing+=(ocp_cluster_publish)
+[ -n "$cf_params_dir" ] || missing+=(cf_params_dir)
+[ -n "$cf_bootstrap_ignition_location" ] || missing+=(cf_bootstrap_ignition_location)
+[ -n "$mirror_base" ] || missing+=(mirror_base)
+[ "${#missing[@]}" -eq 0 ] || { echo "missing required variables: ${missing[*]}" >&2; exit 2; }
+case $worker_count in ''|*[!0-9]*) echo "worker_count must be a number, got '$worker_count'" >&2; exit 2 ;; esac
+
+dom="$ocp_cluster_name.$ocp_base_domain"          # cluster FQDN base for every record
+ign_dir="$mirror_base/$ocp_cluster_name"          # like the role: ignition_configs = mirror_base/<cluster>
+bucket=${cf_bootstrap_ignition_location#s3://}
+bucket=${bucket%%/*}
+
+# ---------------------------------------------------------------- stage list
+valid_stages="iam bucket vpc infra-security dns ignition nodes bootstrap install verify teardown"
+stage_ok() { case " $valid_stages " in *" $1 "*) return 0 ;; *) return 1 ;; esac; }
+for s in "$from_stage" "$stop_after"; do
+  [ -z "$s" ] && continue
+  stage_ok "$s" || { echo "unknown stage: $s (stages: $valid_stages)" >&2; exit 2; }
+  [ "$s" = iam ] && { $do_iam || { echo "stage iam requires --iam" >&2; exit 2; }; }
+done
+if [ -n "$from_stage" ] && [ -n "$stop_after" ]; then
+  # shellcheck disable=SC2086 # word splitting is the point: one stage per line
+  from_idx=$(printf '%s\n' $valid_stages | grep -nx "^$from_stage$" | cut -d: -f1)
+  # shellcheck disable=SC2086
+  stop_idx=$(printf '%s\n' $valid_stages | grep -nx "^$stop_after$" | cut -d: -f1)
+  [ "$from_idx" -le "$stop_idx" ] || { echo "--from $from_stage is after --stop-after $stop_after" >&2; exit 2; }
+fi
+
+if $teardown_only; then
+  stages=(teardown)
+else
+  stages=()
+  $do_iam && stages+=(iam)
+  stages+=(bucket vpc infra-security dns ignition nodes bootstrap install verify)
+  [ "$stop_after" = teardown ] && stages+=(teardown)
+  if [ -n "$from_stage" ] || [ -n "$stop_after" ]; then
+    sliced=()
+    started=1
+    [ -n "$from_stage" ] && started=0
+    for s in "${stages[@]}"; do
+      [ "$started" = 0 ] && [ "$s" = "$from_stage" ] && started=1
+      [ "$started" = 1 ] && sliced+=("$s")
+      if [ "$started" = 1 ] && [ -n "$stop_after" ] && [ "$s" = "$stop_after" ]; then break; fi
+    done
+    stages=("${sliced[@]}")
+  fi
+fi
+[ "${#stages[@]}" -gt 0 ] || { echo "no stages to run (from=$from_stage stop-after=$stop_after)" >&2; exit 2; }
+
+# ---------------------------------------------------------------- environment
+export AWS_REGION=$aws_region AWS_DEFAULT_REGION=$aws_region AWS_PAGER=""
+# ansible.cfg in playbooks/ sets collections_path; only export it when the caller didn't.
+export ANSIBLE_COLLECTIONS_PATH="${ANSIBLE_COLLECTIONS_PATH:-$HOME/.ansible/collections}"
+export ANSIBLE_NOCOLOR=1 ANSIBLE_FORCE_COLOR=0
+# Every oc call (CSR loop, *.apps lookup, verify) uses the installer's kubeconfig, whichever stage
+# the run starts from.
+export KUBECONFIG="$ign_dir/auth/kubeconfig"
+
+command -v yq >/dev/null || { echo "yq is required" >&2; exit 2; }
+command -v jq >/dev/null || { echo "jq is required" >&2; exit 2; }
+if $yes; then
+  for b in aws ansible-playbook oc timeout; do
+    command -v "$b" >/dev/null || { echo "$b is required" >&2; exit 2; }
+  done
+  if [ -x "$openshift_install" ]; then :
+  elif command -v "$openshift_install" >/dev/null; then :
+  else echo "openshift-install not found: $openshift_install" >&2; exit 2; fi
+fi
+
+log_dir=${log_dir:-$here/results/$(date +%Y%m%d-%H%M%S)}
+mkdir -p "$log_dir" || exit 2
+echo "log dir: $log_dir"
+echo "infra ID: $infrastructure_id, region: $aws_region, cluster: $dom, publish: $ocp_cluster_publish"
+echo "stages: ${stages[*]}"
+
+# ---------------------------------------------------------------- helpers
+fails=0
+stage_fails=0
+cur_log=""
+csr_pid=""
+priv_zone=""
+pub_zone=""
+zone_created=false
+bucket_created=false
+teardown_done=false
+stopped_at=""
+failed_at=""
+created_stacks=()
+
+dry() { # print what would run without calling anything
+  printf 'DRY RUN:'; printf ' %q' "$@"; echo
+}
+
+redact_stream() { # filter credentials out of command output before it reaches a log or the screen
+  sed -E \
+    -e '/[Pp]assword/d' \
+    -e 's/(pullSecret|[Aa]uths|aws_secret_access_key|aws_access_key_id|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|secretAccessKey|sessionToken|session_token)([[:space:]]*["'"'"']?[:=]["'"'"']?[[:space:]]*).*/\1\2<REDACTED>/' \
+    -e 's/(A[K]IA|A[S]IA|A[S]UC|A[B]CA)[0-9A-Z]{12,}/<REDACTED-AWS-KEY>/g'
+}
+
+run() { # run <cmd...>: print (dry run) or execute, redacting what goes into the stage log
+  if ! $yes; then dry "$@"; return 0; fi
+  if [ -n "$cur_log" ]; then
+    "$@" 2>&1 | redact_stream | tee -a "$cur_log"
+  else
+    "$@" 2>&1 | redact_stream
+  fi
+}
+
+run_in() { # run_in <dir> <cmd...>: like run, from a directory (playbooks/, so ansible.cfg applies)
+  local dir=$1
+  shift
+  if ! $yes; then printf 'DRY RUN: (cd %q &&' "$dir"; printf ' %q' "$@"; echo ')'; return 0; fi
+  if [ -n "$cur_log" ]; then
+    ( cd "$dir" && "$@" ) 2>&1 | redact_stream | tee -a "$cur_log"
+  else
+    ( cd "$dir" && "$@" ) 2>&1 | redact_stream
+  fi
+}
+
+check() { # check <description> <expected> <actual>
+  if [ "$2" = "$3" ]; then echo "PASS $1"
+  else echo "FAIL $1: expected '$2', got '$3'"; stage_fails=$((stage_fails + 1)); fi
+}
+
+out() { # out <stack> <output key>: a stack output value, or a placeholder on a dry run
+  if ! $yes; then echo "<$1.$2>"; return 0; fi
+  aws cloudformation describe-stacks --stack-name "$1" \
+    --query "Stacks[0].Outputs[?OutputKey=='$2'].OutputValue | [0]" --output text
+}
+
+preflight() { # ansible cloudformation_preflight.yaml (writes <cf_params_dir>/<stack>.json)
+  run_in "$playbooks" ansible-playbook cloudformation_preflight.yaml -i "$inventory" -e @"$vars_file"
+}
+
+cfn_create() { # cfn_create <stack> <template>
+  local stack=$1 tpl=$2
+  run aws cloudformation create-stack --stack-name "$stack" \
+    --template-body "file://$c2s/$tpl" \
+    --parameters "file://$cf_params_dir/$(basename "$stack").json" \
+    --capabilities CAPABILITY_NAMED_IAM || return 1
+  run aws cloudformation wait stack-create-complete --stack-name "$stack" || return 1
+  $yes && created_stacks+=("$stack")
+  echo "created: $stack"
+}
+
+cfn_create_iam() { # the IAM roles have one parameter and no preflight parameter file
+  run aws cloudformation deploy --stack-name "$infrastructure_id-iam" \
+    --template-file "$c2s/iam_roles.yaml" --capabilities CAPABILITY_NAMED_IAM \
+    --no-fail-on-empty-changeset --parameter-overrides "IgnitionBucketName=$bucket" || return 1
+  $yes && created_stacks+=("$infrastructure_id-iam")
+  echo "created: $infrastructure_id-iam"
+}
+
+cfn_delete() { # cfn_delete <stack>: delete and wait, skipping stacks that are already gone
+  local stack=$1
+  if $yes && ! aws cloudformation describe-stacks --stack-name "$stack" >/dev/null 2>&1; then
+    echo "gone: $stack"
+    return 0
+  fi
+  run aws cloudformation delete-stack --stack-name "$stack" || return 1
+  run aws cloudformation wait stack-delete-complete --stack-name "$stack" || {
+    echo "WARN: delete $stack failed"; return 1; }
+  echo "deleted: $stack"
+}
+
+alias_record() { # alias_record <zone-id> <record-name> <lb-zone-id> <lb-dns>
+  local zone=$1 name=$2 zid=$3 dns=$4 batch
+  batch=$(printf '{"Changes":[{"Action":"UPSERT","ResourceRecordSet":{"Name":"%s","Type":"A","AliasTarget":{"HostedZoneId":"%s","DNSName":"%s","EvaluateTargetHealth":false}}}]}' \
+    "$name" "$zid" "$dns")
+  run aws route53 change-resource-record-sets --hosted-zone-id "$zone" --change-batch "$batch" || return 1
+  echo "record: $2 -> alias $dns (zone $zone)"
+}
+
+purge_records() { # purge_records <zone-id> <apps yes|no>: delete the records this script makes
+  local z=$1 apps=$2 pat="Name=='api.$dom.' || Name=='api-int.$dom.'"
+  [ "$apps" = yes ] && pat+=" || Name=='*.apps.$dom.'"
+  if ! $yes; then
+    dry aws route53 list-resource-record-sets --hosted-zone-id "$z" --query "ResourceRecordSets[$pat]"
+    dry aws route53 change-resource-record-sets --hosted-zone-id "$z" \
+      --change-batch '{"Changes":[{"Action":"DELETE","ResourceRecordSet":"<each record matched above>"}]}'
+    return 0
+  fi
+  aws route53 get-hosted-zone --id "$z" >/dev/null 2>&1 || { echo "gone: zone $z"; return 0; }
+  local batch
+  while read -r batch; do
+    [ -n "$batch" ] || continue
+    run aws route53 change-resource-record-sets --hosted-zone-id "$z" --change-batch "$batch" \
+      || echo "WARN: could not delete a record in zone $z"
+  done < <(aws route53 list-resource-record-sets --hosted-zone-id "$z" \
+      --query "[ResourceRecordSets[$pat]]" --output json \
+      | jq -c '.[]? | {Changes:[{Action:"DELETE",ResourceRecordSet:.}]}')
+}
+
+worker_stacks() { # worker_stacks: the worker stack names, from the preflight's parameter files
+  local names=() f i
+  if $yes; then
+    for f in "$cf_params_dir/$infrastructure_id-worker-"*.json; do
+      [ -e "$f" ] && names+=("$(basename "$f" .json)")
+    done
+  fi
+  if [ "${#names[@]}" -eq 0 ]; then
+    for ((i = 0; i < worker_count; i++)); do names+=("$infrastructure_id-worker-$i"); done
+  fi
+  printf '%s\n' "${names[@]}"
+}
+
+kill_csr_loop() {
+  if [ -n "$csr_pid" ]; then
+    kill "$csr_pid" 2>/dev/null || true
+    wait "$csr_pid" 2>/dev/null || true
+    csr_pid=""
+  fi
+}
+
+# ---------------------------------------------------------------- stages
+stage_iam() {
+  cfn_create_iam || return 1
+}
+
+stage_bucket() {
+  if $yes; then
+    if aws s3api head-bucket --bucket "$bucket" >/dev/null 2>&1; then
+      echo "bucket exists: $bucket"
+    elif [ "$aws_region" = us-east-1 ]; then
+      run aws s3api create-bucket --bucket "$bucket" || return 1
+      bucket_created=true
+    else
+      run aws s3api create-bucket --bucket "$bucket" \
+        --create-bucket-configuration "LocationConstraint=$aws_region" || return 1
+      bucket_created=true
+    fi
+  elif [ "$aws_region" = us-east-1 ]; then
+    run aws s3api create-bucket --bucket "$bucket"
+  else
+    run aws s3api create-bucket --bucket "$bucket" \
+      --create-bucket-configuration "LocationConstraint=$aws_region"
+  fi
+  run aws s3api put-public-access-block --bucket "$bucket" \
+    --public-access-block-configuration \
+    BlockPublicAcls=true,IgnorePublicAcls=true,BlockPublicPolicy=true,RestrictPublicBuckets=true \
+    || return 1
+}
+
+stage_vpc() {
+  preflight || return 1
+  cfn_create "$infrastructure_id-vpc" 01_vpc.yaml
+}
+
+stage_infra_security() {
+  preflight || return 1
+  cfn_create "$infrastructure_id-infra" 02_cluster_infra.yaml || return 1
+  # 03's parameter file is only written once 02 exists (the NLB security group outputs), so run
+  # the preflight again between the two stacks.
+  preflight || return 1
+  cfn_create "$infrastructure_id-security" 03_cluster_security.yaml
+}
+
+stage_dns() {
+  local int_dns int_zid ext_dns ext_zid
+  # Private zone: use aws_private_zone_id when given, else create one in the VPC, tagged the way
+  # the installer expects to find it (dns.sh: Name=<infra>-int, kubernetes.io/cluster/<infra>=owned).
+  if [ -n "$aws_private_zone_id" ]; then
+    priv_zone=${aws_private_zone_id#/hostedzone/}
+    echo "private zone: $priv_zone (aws_private_zone_id)"
+  elif $yes; then
+    priv_zone=$(aws route53 create-hosted-zone --name "$dom" \
+      --caller-reference "install-test-$(date +%s)" \
+      --vpc "VPCRegion=$aws_region,VPCId=$(out "$infrastructure_id-vpc" VpcId)" \
+      --hosted-zone-config "Comment=c2s-install-test $infrastructure_id" \
+      --query HostedZone.Id --output text | sed 's|/hostedzone/||') || return 1
+    zone_created=true
+    run aws route53 change-tags-for-resource --resource-type hostedzone --resource-id "$priv_zone" \
+      --add-tags "Key=Name,Value=$infrastructure_id-int" \
+      "Key=kubernetes.io/cluster/$infrastructure_id,Value=owned" || return 1
+  else
+    priv_zone="<private-zone-id>"
+    dry aws route53 create-hosted-zone --name "$dom" --caller-reference "install-test-<ts>" \
+      --vpc "VPCRegion=$aws_region,VPCId=$(out "$infrastructure_id-vpc" VpcId)" \
+      --hosted-zone-config "Comment=c2s-install-test $infrastructure_id" \
+      --query HostedZone.Id --output text
+    dry aws route53 change-tags-for-resource --resource-type hostedzone --resource-id "$priv_zone" \
+      --add-tags "Key=Name,Value=$infrastructure_id-int" \
+      "Key=kubernetes.io/cluster/$infrastructure_id,Value=owned"
+  fi
+  # Alias api-int and api to the internal NLB (02's outputs, dns.sh).
+  int_dns=$(out "$infrastructure_id-infra" InternalApiLoadBalancerDnsName)
+  int_zid=$(out "$infrastructure_id-infra" InternalApiLoadBalancerHostedZoneId)
+  alias_record "$priv_zone" "api-int.$dom" "$int_zid" "$int_dns" || return 1
+  alias_record "$priv_zone" "api.$dom" "$int_zid" "$int_dns" || return 1
+  # External: api in the public zone (aws_public_zone_id, or the zone serving ocp_base_domain)
+  # to the external NLB.
+  if [ "$publish" = external ]; then
+    if [ -n "$aws_public_zone_id" ]; then
+      pub_zone=${aws_public_zone_id#/hostedzone/}
+      echo "public zone: $pub_zone (aws_public_zone_id)"
+    elif $yes; then
+      pub_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
+        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
+        --output text | sed 's|/hostedzone/||') || return 1
+    else
+      pub_zone="<public-zone-id>"
+      dry aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
+        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
+        --output text
+    fi
+    ext_dns=$(out "$infrastructure_id-infra" ExternalApiLoadBalancerDnsName)
+    ext_zid=$(out "$infrastructure_id-infra" ExternalApiLoadBalancerHostedZoneId)
+    alias_record "$pub_zone" "api.$dom" "$ext_zid" "$ext_dns" || return 1
+  fi
+}
+
+stage_ignition() {
+  run_in "$playbooks" ansible-playbook generate_ignition.yaml -i "$inventory" -e @"$vars_file" || return 1
+  $yes || return 0
+  [ -f "$ign_dir/metadata.json" ] || { echo "FAIL $ign_dir/metadata.json does not exist"; return 1; }
+  local meta_id
+  meta_id=$(jq -r '.infraID // ""' "$ign_dir/metadata.json")
+  check "metadata.json infraID == infrastructure_id" "$infrastructure_id" "$meta_id"
+}
+
+stage_nodes() {
+  run aws s3 cp "$ign_dir/bootstrap.ign" "$cf_bootstrap_ignition_location" || return 1
+  preflight || return 1
+  # 04 and 05 are independent: create and wait for both in parallel.
+  if $yes; then
+    local rb=0 rm_=0
+    cfn_create "$infrastructure_id-bootstrap" 04_cluster_bootstrap.yaml & rb=$!
+    cfn_create "$infrastructure_id-masters" 05_cluster_master_nodes.yaml & rm_=$!
+    wait "$rb" || rb=1
+    wait "$rm_" || rm_=1
+    [ "$rb" = 0 ] && created_stacks+=("$infrastructure_id-bootstrap")
+    [ "$rm_" = 0 ] && created_stacks+=("$infrastructure_id-masters")
+    if [ "$rb" != 0 ] || [ "$rm_" != 0 ]; then
+      echo "FAIL create $infrastructure_id-bootstrap and/or $infrastructure_id-masters"
+      return 1
+    fi
+  else
+    cfn_create "$infrastructure_id-bootstrap" 04_cluster_bootstrap.yaml || return 1
+    cfn_create "$infrastructure_id-masters" 05_cluster_master_nodes.yaml || return 1
+  fi
+  run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" -e @"$vars_file" || return 1
+  # One 06 stack per worker parameter file the preflight wrote (docs require at least two).
+  local s
+  while read -r s; do
+    cfn_create "$s" 06_cluster_worker_node.yaml || return 1
+  done < <(worker_stacks)
+}
+
+stage_bootstrap() {
+  run timeout 60m "$openshift_install" wait-for bootstrap-complete --dir "$ign_dir" || return 1
+  # Drop the bootstrap from the target groups, then delete its stack (README step 8).
+  run_in "$playbooks" ansible-playbook cloudformation_targets.yaml -i "$inventory" \
+    -e @"$vars_file" -e cf_targets_bootstrap_state=absent || return 1
+  cfn_delete "$infrastructure_id-bootstrap"
+}
+
+stage_install() {
+  if ! $yes; then
+    priv_zone=${priv_zone:-"<private-zone-id>"}
+    pub_zone=${pub_zone:-"<public-zone-id>"}
+  fi
+  # Approve pending CSRs every 30 s in the background until install-complete; killed below and in
+  # the cleanup trap. Its output goes to csrs.log through the same redaction.
+  if $yes; then
+    (
+      while :; do
+        oc get csr -o name 2>/dev/null | xargs -r oc adm certificate approve >>"$log_dir/csrs.log" 2>&1
+        sleep 30
+      done
+    ) &
+    csr_pid=$!
+  else
+    dry bash -c 'while :; do oc get csr -o name | xargs -r oc adm certificate approve; sleep 30; done  # background, killed after install-complete'
+    dry env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get csr
+  fi
+  # wait-for install-complete prints the kubeadmin password; the redactor drops password lines.
+  run timeout 90m "$openshift_install" wait-for install-complete --dir "$ign_dir" || {
+    kill_csr_loop; return 1; }
+  kill_csr_loop
+  # *.apps (README "Order" step 9, apps.sh): the router's load balancer only exists after
+  # install-complete. When aws_private_zone_id / aws_public_zone_id are set, the ingress operator
+  # manages *.apps in those zones itself, so only make the records this script owns.
+  local router_dns router_zid
+  if $yes; then
+    router_dns=$(oc -n openshift-ingress get svc router-default \
+      -o jsonpath='{.status.loadBalancer.ingress[0].hostname}')
+    router_zid=$(aws elbv2 describe-load-balancers \
+      --query "LoadBalancers[?DNSName=='$router_dns'].CanonicalHostedZoneId | [0]" --output text)
+    if [ -z "$router_zid" ] || [ "$router_zid" = None ]; then # router on a classic ELB
+      router_zid=$(aws elb describe-load-balancers \
+        --query "LoadBalancerDescriptions[?DNSName=='$router_dns'].CanonicalHostedZoneNameID | [0]" \
+        --output text)
+    fi
+    if [ -z "$router_dns" ] || [ -z "$router_zid" ] || [ "$router_zid" = None ]; then
+      echo "FAIL router-default load balancer not found (dns '$router_dns')"; return 1
+    fi
+  else
+    dry oc -n openshift-ingress get svc router-default -o jsonpath='{.status.loadBalancer.ingress[0].hostname}'
+    router_dns="<router-nlb-dns>"
+    router_zid="<router-nlb-zone-id>"
+  fi
+  if [ -z "$aws_private_zone_id" ]; then
+    alias_record "$priv_zone" "*.$dom" "$router_zid" "$router_dns" || return 1
+  fi
+  if [ "$publish" = external ] && [ -z "$aws_public_zone_id" ]; then
+    alias_record "$pub_zone" "*.$dom" "$router_zid" "$router_dns" || return 1
+  fi
+}
+
+stage_verify() {
+  run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get clusteroperators
+  run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get nodes
+  run aws elbv2 describe-target-health --target-group-arn "<02-output-arn>" \
+    --query 'TargetHealthDescriptions[].TargetHealth.State'
+  $yes || return 0
+  local bad m_ready w_ready k arn unhealthy
+  bad=$(oc get clusteroperators -o json | jq '[.items[] | select(
+    ([.status.conditions[]? | select(.type=="Available" and .status!="True")] | length > 0)
+    or ([.status.conditions[]? | select(.type=="Progressing" and .status=="True")] | length > 0)
+    or ([.status.conditions[]? | select(.type=="Degraded" and .status=="True")] | length > 0))]
+    | length')
+  check "all clusteroperators Available=True Progressing=False Degraded=False" 0 "$bad"
+  m_ready=$(oc get nodes -l node-role.kubernetes.io/master --no-headers 2>/dev/null \
+    | awk '$2=="Ready" {n++} END {print n+0}')
+  check "master nodes Ready" "$master_count" "$m_ready"
+  w_ready=$(oc get nodes -l node-role.kubernetes.io/worker --no-headers 2>/dev/null \
+    | awk '$2=="Ready" {n++} END {print n+0}')
+  check "worker nodes Ready" "$worker_count" "$w_ready"
+  # Target groups from 02's outputs, every target healthy (tg.sh). The external API group only
+  # exists with Publish=external.
+  for k in InternalApiTargetGroupArn InternalServiceTargetGroupArn ExternalApiTargetGroupArn; do
+    [ "$k" = ExternalApiTargetGroupArn ] && [ "$publish" != external ] && continue
+    arn=$(out "$infrastructure_id-infra" "$k")
+    # shellcheck disable=SC2016 # JMESPath literals, not shell
+    unhealthy=$(aws elbv2 describe-target-health --target-group-arn "$arn" \
+      --query 'length(TargetHealthDescriptions[?TargetHealth.State!=`healthy`])' --output text)
+    check "target group $k healthy" 0 "$unhealthy"
+  done
+}
+
+stage_teardown() {
+  local zid
+  teardown_done=true
+  # 1. The cluster's own resources (instances, load balancer registrations, ...).
+  run timeout 40m "$openshift_install" destroy cluster --dir "$ign_dir" \
+    || echo "WARN: destroy cluster failed; the leftover check below reports what is left"
+  # 2. Stacks in reverse creation order (teardown.sh): workers, masters, security, infra, vpc, iam.
+  local s
+  while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
+  for s in "$infrastructure_id-masters" "$infrastructure_id-security" \
+           "$infrastructure_id-infra" "$infrastructure_id-vpc"; do
+    cfn_delete "$s" || echo "WARN: $s not deleted"
+  done
+  $do_iam && { cfn_delete "$infrastructure_id-iam" || echo "WARN: $infrastructure_id-iam not deleted"; }
+  # 3. The ignition bucket.
+  run aws s3 rm --recursive --only-show-errors "s3://$bucket"
+  run aws s3api delete-bucket --bucket "$bucket" || echo "WARN: bucket $bucket not deleted"
+  # 4. DNS. A --teardown-only run has no zone IDs from the earlier run, so find them: the private
+  #    zone this script creates carries the comment "c2s-install-test <infra>". Records first
+  #    (Route 53 refuses to delete a zone that still has them), then the zone if this script made it.
+  if $yes; then
+    if [ -z "$priv_zone" ]; then
+      if [ -n "$aws_private_zone_id" ]; then
+        priv_zone=${aws_private_zone_id#/hostedzone/}
+      else
+        priv_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$dom." \
+          --query "HostedZones[?Name=='$dom.' && Config.PrivateZone && Config.Comment=='c2s-install-test $infrastructure_id'].Id | [0]" \
+          --output text 2>/dev/null | sed 's|/hostedzone/||')
+        [ "$priv_zone" = None ] && priv_zone=""
+        [ -n "$priv_zone" ] && zone_created=true
+      fi
+    fi
+    if [ "$publish" = external ] && [ -z "$pub_zone" ]; then
+      if [ -n "$aws_public_zone_id" ]; then
+        pub_zone=${aws_public_zone_id#/hostedzone/}
+      else
+        pub_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
+          --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
+          --output text 2>/dev/null | sed 's|/hostedzone/||')
+        [ "$pub_zone" = None ] && pub_zone=""
+      fi
+    fi
+  else
+    zid=${aws_private_zone_id#/hostedzone/}
+    priv_zone=${priv_zone:-${zid:-"<private-zone-id>"}}
+    zid=${aws_public_zone_id#/hostedzone/}
+    pub_zone=${pub_zone:-${zid:-"<public-zone-id>"}}
+    [ -z "$aws_private_zone_id" ] && zone_created=true
+  fi
+  if [ -n "$priv_zone" ]; then
+    purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"
+    if $zone_created; then
+      if ! $yes || aws route53 get-hosted-zone --id "$priv_zone" >/dev/null 2>&1; then
+        run aws route53 delete-hosted-zone --id "$priv_zone" || echo "WARN: zone $priv_zone not deleted"
+      else
+        echo "gone: zone $priv_zone"
+      fi
+    fi
+  fi
+  if [ "$publish" = external ] && [ -n "$pub_zone" ]; then
+    purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
+  fi
+  # 5. The local ignition dir holds the kubeconfig and the kubeadmin password.
+  run rm -rf -- "$ign_dir"
+  # 6. Leftover check scoped to this infra ID (left.sh).
+  leftover_checks
+}
+
+leftover_checks() {
+  $yes || return 0
+  local n
+  n=$(aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE \
+      DELETE_FAILED ROLLBACK_COMPLETE \
+      --query "length(StackSummaries[?starts_with(StackName, \`$infrastructure_id\`)])" \
+      --output text 2>/dev/null) || n="?"
+  check "no leftover stacks named $infrastructure_id-*" 0 "$n"
+  n=$(aws ec2 describe-instances \
+      --filters "Name=tag-key,Values=kubernetes.io/cluster/$infrastructure_id" \
+      "Name=instance-state-name,Values=pending,running,stopping,stopped" \
+      --query 'length(Reservations[].Instances[])' --output text 2>/dev/null) || n="?"
+  check "no leftover instances tagged kubernetes.io/cluster/$infrastructure_id" 0 "$n"
+  n=$(aws elbv2 describe-load-balancers \
+      --query "length(LoadBalancers[?starts_with(LoadBalancerName, \`$infrastructure_id\`)])" \
+      --output text 2>/dev/null) || n="?"
+  check "no leftover load balancers named $infrastructure_id-*" 0 "$n"
+  n=$(aws s3api list-buckets --query "length(Buckets[?contains(Name, \`$bucket\`)])" \
+      --output text 2>/dev/null) || n="?"
+  check "no leftover ignition bucket $bucket" 0 "$n"
+  if [ -z "$aws_private_zone_id" ]; then # a zone passed in is the caller's to keep
+    n=$(aws route53 list-hosted-zones --query "length(HostedZones[?Name=='$dom.'])" \
+        --output text 2>/dev/null) || n="?"
+    check "no leftover hosted zone for $dom" 0 "$n"
+  fi
+  if [ "$publish" = external ] && [ -n "$pub_zone" ] && [ "$pub_zone" != "<public-zone-id>" ]; then
+    n=$(aws route53 list-resource-record-sets --hosted-zone-id "$pub_zone" \
+        --query "length(ResourceRecordSets[?contains(Name, \`$ocp_cluster_name\`)])" \
+        --output text 2>/dev/null) || n="?"
+    check "no leftover records for $ocp_cluster_name in the public zone" 0 "$n"
+  fi
+  if $do_iam; then
+    n=$(aws iam list-roles --query "length(Roles[?starts_with(RoleName, \`openshift4\`)])" \
+        --output text 2>/dev/null) || n="?"
+    check "no leftover openshift4-* IAM roles" 0 "$n"
+  fi
+}
+
+# ---------------------------------------------------------------- trap: teardown on exit
+stopped_print() {
+  echo
+  echo "stopped after stage: ${stopped_at:-<none>}"
+  echo "left behind:"
+  local s
+  for s in ${created_stacks[@]+"${created_stacks[@]}"}; do echo "  stack $s"; done
+  $zone_created && echo "  private zone ${priv_zone:-<unknown>}"
+  $bucket_created && echo "  ignition bucket $bucket"
+  [ -d "$ign_dir" ] && echo "  ignition dir $ign_dir (holds credentials)"
+  echo "tear down with:"
+  echo "  $0 --vars $vars_file --inventory $inventory --teardown-only"
+}
+
+# shellcheck disable=SC2329 # called by the EXIT/INT/TERM trap
+cleanup() {
+  local rc=$?
+  trap - EXIT INT TERM
+  kill_csr_loop
+  if ! $yes; then exit "$rc"; fi
+  if $teardown_done || $keep; then
+    $keep && [ -n "$failed_at" ] && stopped_at="$failed_at (failed)"
+    $keep && [ -n "$stopped_at" ] && stopped_print
+    echo "failures: $fails"
+    exit "$fails"
+  fi
+  if [ -n "$stopped_at" ]; then
+    stopped_print
+    echo "failures: $fails"
+    exit "$fails"
+  fi
+  echo "== stage teardown (trap)"
+  stage_fails=0
+  if ! stage_teardown; then
+    stage_fails=$((stage_fails + 1))
+    echo "FAIL teardown: step failed"
+  fi
+  if [ "$stage_fails" -gt 0 ]; then
+    fails=$((fails + stage_fails))
+    echo "FAIL stage teardown ($stage_fails failed check(s))"
+  else
+    echo "PASS stage teardown"
+  fi
+  echo "failures: $fails"
+  exit "$fails"
+}
+trap cleanup EXIT INT TERM
+
+# ---------------------------------------------------------------- driver
+run_stages() {
+  local s
+  for s in "${stages[@]}"; do
+    echo "== stage $s"
+    cur_log="$log_dir/$s.log"
+    : > "$cur_log" || cur_log=""
+    stage_fails=0
+    # stage functions use _ where stage names use - (infra-security -> stage_infra_security)
+    if ! "stage_${s//-/_}"; then
+      stage_fails=$((stage_fails + 1))
+      echo "FAIL stage $s: step failed"
+    fi
+    if [ "$stage_fails" -gt 0 ]; then
+      fails=$((fails + stage_fails))
+      echo "FAIL stage $s: $stage_fails failed check(s)"
+      # Not stopped_at: a failed --yes run tears down through the trap (nothing left running and
+      # billing); use --keep to leave the resources for debugging.
+      failed_at=$s
+      return 1
+    fi
+    if $yes; then echo "PASS stage $s"; else echo "PASS stage $s (dry run)"; fi
+  done
+  # A --stop-after run ends with resources left behind (unless it stopped after teardown);
+  # the trap then prints what is left instead of tearing it down.
+  [ -n "$stop_after" ] && [ "$stop_after" != teardown ] && stopped_at=$stop_after
+  return 0
+}
+
+run_stages || true
+echo "failures: $fails"
+exit "$fails"
