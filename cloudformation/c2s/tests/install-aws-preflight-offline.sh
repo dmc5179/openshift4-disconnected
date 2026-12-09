@@ -178,5 +178,10 @@ run "key pair not found fails" fail "$(base "$subnets_ok" '"aws_preflight_key":{
   "Fail when the key pair isn't found"
 check "error names the key pair" yes "$(says 'EC2 key pair k not found in us-east-1')"
 
+echo "== 7. NLB security groups"
+run "aws_nlb_security_groups=true fails on the direct path" fail "$(base "$subnets_ok" \
+  '"aws_nlb_security_groups":true')" "Fail when aws_nlb_security_groups is set on the direct path"
+check "error names elb_network_lb" yes "$(says 'elb_network_lb')"
+
 [ "$fails" -eq 0 ] && echo "install-aws-preflight-offline: all passed" || echo "install-aws-preflight-offline: $fails failed"
 exit "$((fails > 0))"
