@@ -135,7 +135,7 @@ baremetal_provisioner.yaml
 
  - [Configure AWS Infrastructure Variable File](https://github.com/dmc5179/openshift4-disconnected/blob/master/playbooks/docs/vars-vmware.md) (for VMWare only)
  - aws_ebs_csi.yaml
- - install_aws.yaml
+ - [Provision the cluster on AWS with CloudFormation](https://github.com/dmc5179/openshift4-disconnected/blob/master/cloudformation/c2s/README.md)
 
 ## VMWare Specific Instructions
 

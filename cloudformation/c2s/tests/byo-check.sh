@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Bring-your-own-network checks for the c2s templates and the Ansible AWS roles: TESTING.md rows
-# T32 (run-instances --dry-run with the create_nodes.yml parameters), T34 (cf_existing_vpc: no 01,
-# 02/03 created from the generated parameter files), T35 (cf_existing_security_groups: no 03, the
-# group IDs flow into 04-06) and T39 (install_aws_preflight) against one real commercial or
+# T32 (run-instances --dry-run with the node parameters the 04-06 templates use), T34
+# (cf_existing_vpc: no 01, 02/03 created from the generated parameter files) and T35
+# (cf_existing_security_groups: no 03, the group IDs flow into 04-06) against one real commercial or
 # GovCloud region. AWS credentials must already be exported in the environment by the caller; this
 # script never reads, sets or prints any AWS_* value, and without --yes it makes no AWS calls at
 # all. Costs the same as stack-test.sh internal-isolated while the stacks exist.
@@ -13,7 +13,7 @@
 #             script does not pass; run those checks by hand per TESTING.md)
 #   --ami     the RHCOS AMI in that region (required; every check needs it)
 #   --yes     run for real. Without it only the commands are printed (dry run, exit 0)
-#   --keep    keep the stacks and the key pair this run created (prints "kept: ...")
+#   --keep    keep the stacks this run created (prints "kept: ...")
 #   --id      infra ID, at most 26 characters (default byo<MMDDhhmm>; the BYO stacks and parameter
 #             files use ${id}b: ${id}b-infra, ${id}b-sec, ${id}b-security.json, ...)
 #
@@ -32,13 +32,7 @@
 #   4. T35 (A30): the same play, plus cf_existing_security_groups with the two $id-sec group IDs;
 #      the masters parameter file must carry that MasterSecurityGroupId. An unknown group ID must
 #      fail at "Fail on security groups that are missing or in another VPC".
-#   5. T39: a key pair $id-key is created for the run (its private key material goes to /dev/null,
-#      never to a file or a log) and install_aws_preflight runs; when the openshift4-*-profile
-#      instance profiles are absent, the failure at "Fail on missing instance profiles" is
-#      recorded as a pass with the note "profiles absent (run iam scenario first)". One wrong
-#      value per check: vpc_id, rhcos_ami_id, ec2_key_name, the master instance type and the
-#      master instance profile.
-#   6. cleanup on EXIT (unless --keep): the key pair, then ${id}b-sec, ${id}b-infra, $id-sec,
+#   5. cleanup on EXIT (unless --keep): ${id}b-sec, ${id}b-infra, $id-sec,
 #      $id-infra and $id-vpc, waiting for each delete.
 set -uo pipefail
 
@@ -52,7 +46,7 @@ yes=false
 keep=false
 id="byo$(date +%m%d%H%M)"
 
-usage() { sed -n '2,42p' "$0"; }
+usage() { sed -n '2,37p' "$0"; }
 
 while [ $# -gt 0 ]; do
   case $1 in
@@ -84,7 +78,6 @@ mkdir -p "$out" || exit 2
 
 pass=0 fail=0
 created=()          # stacks this run created: for cleanup and --keep
-key_created=false   # whether this run created the $id-key key pair (only then is it deleted)
 
 say() { echo "$*" | tee -a "$out/summary.txt"; }
 ok() { pass=$((pass + 1)); say "PASS $*"; }
@@ -152,10 +145,9 @@ in_list() { local v=$1 x; shift; for x in "$@"; do [ "$x" = "$v" ] && return 0; 
 # shellcheck disable=SC2329 # called by the EXIT trap
 cleanup() {
   $yes || return 0
-  if $keep; then say "kept: ${created[*]:-none}$($key_created && echo " + key pair $id-key")"; return 0; fi
-  say "INFO cleanup: deleting key pair $id-key and stacks ${id}b-sec ${id}b-infra $id-sec $id-infra $id-vpc (see cleanup.log)"
+  if $keep; then say "kept: ${created[*]:-none}"; return 0; fi
+  say "INFO cleanup: deleting stacks ${id}b-sec ${id}b-infra $id-sec $id-infra $id-vpc (see cleanup.log)"
   {
-    $key_created && aws ec2 delete-key-pair --key-name "$id-key"
     local s
     # The BYO stacks reference the first VPC's subnets, so their groups and load balancers go first.
     for s in "${id}b-sec" "${id}b-infra" "$id-sec" "$id-infra" "$id-vpc"; do
@@ -169,20 +161,14 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT TERM
 
-# The plays: cloudformation_preflight + cloudformation_params (T34/T35) and install_aws_preflight
-# (T39). The variables come in with -e, exactly as aws-check.sh's preflight() passes them.
+# The play: cloudformation_preflight + cloudformation_params (T34/T35). The variables come in with
+# -e, exactly as aws-check.sh's preflight() passes them.
 cat > "$out/byo-play.yml" <<'EOF'
 - hosts: localhost
   gather_facts: false
   tasks:
     - ansible.builtin.import_role: {name: provision_aws, tasks_from: cloudformation_preflight}
     - ansible.builtin.import_role: {name: provision_aws, tasks_from: cloudformation_params}
-EOF
-cat > "$out/install-play.yml" <<'EOF'
-- hosts: localhost
-  gather_facts: false
-  tasks:
-    - ansible.builtin.import_role: {name: provision_aws, tasks_from: install_aws_preflight}
 EOF
 
 cf_vars() { # cf_vars <params-dir> <extra json merged last> -> extra-vars for the preflight+params play
@@ -195,17 +181,6 @@ cf_vars() { # cf_vars <params-dir> <extra json merged last> -> extra-vars for th
       cf_template_dir: $tpl, cf_params_dir: $dir, cf_existing_vpc: true,
       ignition_configs: $ign,
       vpc_id: $vpc, private_subnet_ids: $priv, vpc_cidr: $cidr} + $extra'
-}
-install_vars() { # install_vars <extra json merged last> -> extra-vars for install_aws_preflight
-  jq -cn --arg r "$region" --arg ami "$ami" --arg vpc "$vpc_id" --argjson priv "$priv_json" \
-    --arg key "$id-key" --argjson extra "$1" \
-    '{aws_region: $r, aws_ssl_enabled: true, rhcos_ami_id: $ami, vpc_id: $vpc,
-      private_subnet_ids: $priv, ocp_cluster_publish: "Internal", worker_count: 2,
-      ec2_key_name: $key,
-      aws_instance_profiles: {bootstrap: "openshift4-bootstrap-profile",
-                              master: "openshift4-master-profile",
-                              worker: "openshift4-worker-profile"},
-      ec2_instance_type: {bootstrap: "m5.xlarge", master: "m5.xlarge", worker: "m5.2xlarge"}} + $extra'
 }
 
 say "== byo-check region=$region infra ID $id (BYO stacks use ${id}b) results=$out"
@@ -250,7 +225,7 @@ fi
 priv_json=$(printf '%s' "$priv" | jq -cR 'split(",")')
 first_priv=${priv%%,*}
 
-say "== instance profiles (decide T32's --iam-instance-profile and T39's expectation)"
+say "== instance profiles (decide T32's --iam-instance-profile)"
 profiles_ok=true
 for p in bootstrap master worker; do
   if $yes; then
@@ -266,7 +241,7 @@ for p in bootstrap master worker; do
 done
 $yes || say "INFO dry run assumes the three openshift4-*-profile instance profiles exist"
 
-say "== T32: ec2 run-instances --dry-run with the create_nodes.yml parameters (P11), first private subnet"
+say "== T32: ec2 run-instances --dry-run with the node parameters the 04-06 templates use (first private subnet)"
 # shellcheck disable=SC2054  # commas are inside AWS CLI shorthand values
 args=(aws ec2 run-instances --dry-run --image-id "$ami" --instance-type m5.xlarge --subnet-id "$first_priv"
   --metadata-options HttpEndpoint=enabled,HttpTokens=optional,HttpPutResponseHopLimit=2
@@ -374,60 +349,10 @@ else
   say "INFO would check: no ingress warnings in t35-preflight.log, no ${id}b-security.json, and ${id}b-masters.json MasterSecurityGroupId == $msg"
 fi
 
-say "== T39: install_aws preflight (install_aws_preflight.yml) against the existing VPC"
-if $yes; then
-  # The private key material is discarded: stdout (KeyMaterial) goes to /dev/null, never to a file
-  # or a log; only errors reach t39-create-key.err.
-  if aws ec2 create-key-pair --key-name "$id-key" --query KeyPairId --output text > /dev/null 2>"$out/t39-create-key.err"; then
-    key_created=true
-    ok "T39 key pair $id-key created (private key material discarded)"
-  elif aws ec2 describe-key-pairs --key-names "$id-key" > /dev/null 2>&1; then
-    say "INFO key pair $id-key already exists; reusing it (it is only deleted again if this run created it)"
-  else
-    bad "T39 create-key-pair: $(grep -m1 . "$out/t39-create-key.err" 2>/dev/null)"
-  fi
-else
-  dry aws ec2 create-key-pair --key-name "$id-key" --query KeyPairId --output text
-  say "INFO would check: the private key material goes to /dev/null, never to a file or the log"
-fi
-if $yes; then
-  if runlog t39-preflight ansible-playbook -i localhost, -c local "$out/install-play.yml" -e "$(install_vars '{}')"; then
-    ok "T39 install_aws preflight passes"
-  elif ! $profiles_ok && [ "$(failed_task t39-preflight)" = "Fail on missing instance profiles" ]; then
-    ok "T39 install_aws preflight — profiles absent (run iam scenario first): stopped at the missing-profile check as expected"
-  else
-    bad "T39 install_aws preflight failed at '$(failed_task t39-preflight)' (see t39-preflight.log)"
-  fi
-else
-  dry ansible-playbook -i localhost, -c local "$out/install-play.yml" -e "$(install_vars '{}')"
-fi
-# One wrong value per check (P20), each with the task that must catch it.
-expect_fail t39-neg-vpc "T39 unknown vpc_id rejected (VPC read or the composite network check)" \
-  "Read the existing VPC" "Fail on the VPC, subnets or their AZs" -- \
-  ansible-playbook -i localhost, -c local "$out/install-play.yml" \
-  -e "$(install_vars '{"vpc_id": "vpc-00000000000000000"}')"
-expect_fail t39-neg-ami "T39 AMI the region doesn't know rejected" \
-  "Fail when the RHCOS AMI isn't usable in this region" -- \
-  ansible-playbook -i localhost, -c local "$out/install-play.yml" \
-  -e "$(install_vars '{"rhcos_ami_id": "ami-00000000000000000"}')"
-expect_fail t39-neg-key "T39 missing key pair rejected" \
-  "Fail when the key pair isn't found" -- \
-  ansible-playbook -i localhost, -c local "$out/install-play.yml" \
-  -e "$(install_vars '{"ec2_key_name": "nonexistent-key-xyz"}')"
-expect_fail t39-neg-type "T39 instance type missing from a private subnet AZ rejected" \
-  "Fail on instance types missing from a private subnet AZ" -- \
-  ansible-playbook -i localhost, -c local "$out/install-play.yml" \
-  -e "$(install_vars '{"ec2_instance_type": {"bootstrap": "m5.xlarge", "master": "x9.nonexistent", "worker": "m5.2xlarge"}}')"
-expect_fail t39-neg-profile "T39 missing instance profile rejected" \
-  "Fail on missing instance profiles" -- \
-  ansible-playbook -i localhost, -c local "$out/install-play.yml" \
-  -e "$(install_vars '{"aws_instance_profiles": {"bootstrap": "openshift4-bootstrap-profile", "master": "no-such-profile", "worker": "openshift4-worker-profile"}}')"
-
 if ! $yes; then
   if $keep; then
-    say "INFO would keep: $id-vpc $id-infra $id-sec ${id}b-infra ${id}b-sec and key pair $id-key"
+    say "INFO would keep: $id-vpc $id-infra $id-sec ${id}b-infra ${id}b-sec"
   else
-    dry aws ec2 delete-key-pair --key-name "$id-key"
     for s in "${id}b-sec" "${id}b-infra" "$id-sec" "$id-infra" "$id-vpc"; do
       dry aws cloudformation delete-stack --stack-name "$s"
       dry aws cloudformation wait stack-delete-complete --stack-name "$s"

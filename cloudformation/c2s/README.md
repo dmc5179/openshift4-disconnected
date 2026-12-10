@@ -191,3 +191,14 @@ Instance profiles are parameters of 04–06 already (`aws_instance_profiles`, de
 `openshift4-*-profile` names `iam_roles.yaml` creates). To use profiles another team made, set
 `aws_instance_profiles` and skip `iam_roles.yaml`. On every run the preflight looks the three names up
 and warns about any that don't exist.
+
+## ISO region notes
+
+For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
+
+- **TLS to the AWS endpoints.** The region CA (`region_ca`) signs every AWS endpoint in the region,
+  so export `AWS_CA_BUNDLE=<region CA PEM file>` before running the playbooks or `aws-check.sh`:
+  boto3 (behind the `amazon.aws` modules) and the `aws` CLI both need it to trust the endpoints.
+  Keep `aws_ssl_enabled: true`: it sets `validate_certs` on the AWS modules, and when it is false
+  the preflight's `aws` CLI calls add `--no-verify-ssl` instead, which works but trusts any
+  certificate.

@@ -1,6 +1,6 @@
 # Requirements for the AWS playbooks
 
-The AWS playbooks (`install_aws.yaml`, `cloudformation_preflight.yaml`,
+The AWS playbooks (`cloudformation_preflight.yaml`,
 `cloudformation_targets.yaml`, `generate_ignition.yaml`), the roles they pull in
 (`provision_aws`, `generate_ignition`) and the `cloudformation/c2s/tests/*.sh`
 scripts depend on pinned Ansible collections, Python packages and CLI tools, so
@@ -28,12 +28,11 @@ To keep the pinned set separate from the system collections
 ```bash
 ansible-galaxy collection install -r playbooks/requirements.yml -p /tmp/p9-collections
 export ANSIBLE_COLLECTIONS_PATH=/tmp/p9-collections
-ansible-playbook -i localhost, --syntax-check playbooks/install_aws.yaml
+ansible-playbook -i localhost, --syntax-check playbooks/cloudformation_preflight.yaml
 cloudformation/c2s/tests/static.sh
 ```
 
-Python packages (`boto3`, `botocore`; `install_aws.yaml` also installs them at
-runtime via the `pip_deps` variable) can go in a venv or under `--user`.
+Python packages (`boto3`, `botocore`) can go in a venv or under `--user`.
 
 ## CLI tools
 

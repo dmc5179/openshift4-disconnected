@@ -6,7 +6,7 @@
 #   read    L1r  read-only AWS calls, no cost: identity, real-region preflight (AZs, endpoint
 #                services, instance types, RHCOS AMI) plus negative cases, validate-template for every
 #                c2s template, instance profiles, and (with --subnet) run-instances --dry-run with the
-#                create_nodes.yml parameters
+#                node parameters the 04-06 templates use
 #   stacks  L1s  stack-test.sh scenarios: creates and deletes VPC, NLB and security group stacks (costs
 #                money while they exist). Dry run unless --yes
 #
@@ -200,14 +200,17 @@ run_read() {
     if preflight preflight; then ok "preflight passes ($(grep -oE 'AZs [a-z]{2}-[^"]*' "$out/preflight.log" | head -1))"
     else bad "preflight failed at '$(failed_task preflight)' (see preflight.log)"; fi
     preflight neg-ami -e '{"rhcos_ami_id": "ami-00000000000000000"}'
-    [ "$(failed_task neg-ami)" = "Fail when the RHCOS AMI isn't usable in this region" ] \
-      && ok "unknown AMI fails at the AMI check" || bad "unknown AMI: failed at '$(failed_task neg-ami)'"
+    if [ "$(failed_task neg-ami)" = "Fail when the RHCOS AMI isn't usable in this region" ]; then
+      ok "unknown AMI fails at the AMI check"
+    else bad "unknown AMI: failed at '$(failed_task neg-ami)'"; fi
     preflight neg-vpce -e '{"cf_vpc_endpoint_service_prefix": "com.example.none"}'
-    [ "$(failed_task neg-vpce)" = "Fail on endpoint services the region doesn't offer" ] \
-      && ok "wrong endpoint prefix fails at the endpoint check" || bad "wrong endpoint prefix: failed at '$(failed_task neg-vpce)'"
+    if [ "$(failed_task neg-vpce)" = "Fail on endpoint services the region doesn't offer" ]; then
+      ok "wrong endpoint prefix fails at the endpoint check"
+    else bad "wrong endpoint prefix: failed at '$(failed_task neg-vpce)'"; fi
     preflight neg-type -e '{"ec2_instance_type": {"bootstrap": "m5.xlarge", "master": "x9.nonexistent", "worker": "m5.2xlarge"}}'
-    [ "$(failed_task neg-type)" = "Fail on instance types missing from an AZ" ] \
-      && ok "unknown instance type fails at the offerings check" || bad "unknown instance type: failed at '$(failed_task neg-type)'"
+    if [ "$(failed_task neg-type)" = "Fail on instance types missing from an AZ" ]; then
+      ok "unknown instance type fails at the offerings check"
+    else bad "unknown instance type: failed at '$(failed_task neg-type)'"; fi
   fi
 
   local t
@@ -225,7 +228,8 @@ run_read() {
   done
 
   if [ -n "$subnet" ] && [ -n "$ami" ]; then
-    # create_nodes.yml's parameters (P11), checked by EC2 without launching anything.
+    # The node parameters the 04-06 templates use (gp3 root, IMDS hop limit 2, instance profile),
+    # checked by EC2 without launching anything.
     # shellcheck disable=SC2054  # commas are inside AWS CLI shorthand values
     local args=(ec2 run-instances --dry-run --image-id "$ami" --instance-type m5.xlarge --subnet-id "$subnet"
       --metadata-options HttpEndpoint=enabled,HttpTokens=optional,HttpPutResponseHopLimit=2

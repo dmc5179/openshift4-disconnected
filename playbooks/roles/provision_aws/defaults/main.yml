@@ -1,21 +1,12 @@
 ---
 # defaults file for provision_aws
 
-# ---- install_aws.yaml path (create_nodes.yml, load_balancer.yml, bootstrap_complete.yml) ----
-# Base URL the nodes fetch <role>.ign from (required there, no default).
-aws_ignition_url_base: ''
-
-# Private subnets for the nodes and the internal API load balancer. Nodes go to them in turn (index i
-# to entry i mod n), as the CloudFormation 05/06 stacks spread them. Falls back to the single subnet_id.
+# Private subnets for the nodes, used by the CloudFormation path with cf_existing_vpc (the 05/06
+# stacks spread the nodes over them in turn). Falls back to the single subnet_id.
 private_subnet_ids: "{{ [subnet_id] if subnet_id | default('') | length > 0 else [] }}"
 
-# bootstrap_complete.yml (tag bootstrap_complete): after `openshift-install wait-for bootstrap-complete`,
-# the bootstrap node is always removed from the target groups; set true to also terminate it.
-aws_terminate_bootstrap: false
-
-# ---- Both paths ----
-# Instance profiles, root volume type and IMDS token setting for the nodes. The CloudFormation path
-# passes them to 04-06 (cf_* below); create_nodes.yml sets them on each instance.
+# ---- Node settings the CloudFormation path passes to the stacks ----
+# The preflight and parameter files pass them to 04-06 (cf_* below).
 aws_instance_profiles:
   bootstrap: openshift4-bootstrap-profile
   master: openshift4-master-profile
@@ -23,9 +14,8 @@ aws_instance_profiles:
 aws_root_volume_type: gp3
 aws_metadata_http_tokens: optional   # or required (IMDSv2)
 
-# Instance types for both paths: install_aws.yaml (create_nodes.yml) and the CloudFormation stacks
-# (cloudformation_preflight.yaml checks each is offered in every AZ used). Bootstrap needs at least
-# 4 vCPU and 16 GB.
+# Instance types for the CloudFormation stacks (cloudformation_preflight.yaml checks each is offered
+# in every AZ used). Bootstrap needs at least 4 vCPU and 16 GB.
 ec2_instance_type:
   bootstrap: m5.xlarge
   master: m5.xlarge
@@ -56,17 +46,15 @@ cf_create_sts_endpoint: false
 external_api_allowed_cidr: ''        # required when ocp_cluster_publish is External
 # aws_nlb_security_groups (02 NlbSecurityGroups, optional): true creates security groups for the API
 # NLBs (ingress tcp 6443/22623 from vpc_cidr, plus tcp 6443 from external_api_allowed_cidr on the
-# external one when Publish is external) and 03 then lets the NLBs reach the control plane. Only the
-# CloudFormation path supports it: the install_aws.yaml path creates the NLBs with
-# community.aws.elb_network_lb, which has no security-group option, so its preflight fails when this
-# is true. Security groups can only be attached when an NLB is created, so turning this on for an
+# external one when Publish is external) and 03 then lets the NLBs reach the control plane. Security
+# groups can only be attached when an NLB is created, so turning this on for an
 # existing cluster (02 created without them) replaces the NLBs.
 aws_nlb_security_groups: false
 cf_create_network_acl: false         # 01 CreateNetworkAcl
 cf_check_instance_types: true        # needs the aws CLI on the host running the playbook
 cf_root_volume_type: "{{ aws_root_volume_type }}"
 cf_metadata_http_tokens: "{{ aws_metadata_http_tokens }}"
-rhcos_ami_id: ''                     # required: customer-built RHCOS AMI in this region (both paths)
+rhcos_ami_id: ''                     # required: customer-built RHCOS AMI in this region
 cf_bootstrap_ignition_location: ''   # s3://<bucket>/bootstrap.ign (04)
 region_ca: ''                        # PEM of the region CA; required in ISO regions (04 RegionCertificateAuthority)
 cf_instance_profiles: "{{ aws_instance_profiles }}"

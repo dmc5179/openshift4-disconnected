@@ -14,8 +14,8 @@ aws_ssl_enabled: true
 
 # Required: the RHCOS AMI in aws_region. ISO regions have no Red Hat published AMI, so build or copy
 # one into the region; AMI IDs differ per region, so there is no list here. Used for install-config
-# amiID, the install_aws.yaml nodes and the CloudFormation RhcosAmi (04-06). The CloudFormation
-# preflight checks that the region has it.
+# amiID and the CloudFormation RhcosAmi (04-06). The CloudFormation preflight checks that the region
+# has it.
 rhcos_ami_id: ''
 
 # Required in ISO regions: PEM of the region CA, the CA that signs every AWS API endpoint in aws_region
@@ -47,27 +47,20 @@ region_ca: ''
 #  - {name: iam, url: 'https://iam.us-iso-east-1.c2s.ic.gov'}
 #  - {name: route53, url: 'https://route53.c2s.ic.gov'}
 
-# install_aws.yaml path: where the nodes fetch <role>.ign (bootstrap, master, worker) from.
-aws_ignition_url_base: 'http://10.0.255.100:80/{{ ocp_cluster_name }}/ignition'
-
-ec2_key_name: ''
-
 vpc_id: 'vpc-'
 subnet_id: 'subnet-'
 
-# Private subnets, one per AZ, for the install_aws.yaml path (nodes assigned in turn; the internal API load
-# balancer uses all of them) and for the CloudFormation path with cf_existing_vpc. Defaults to [subnet_id].
+# Private subnets, one per AZ, for the CloudFormation path with cf_existing_vpc. Defaults to [subnet_id].
 #private_subnet_ids: ['subnet-aaaa', 'subnet-bbbb', 'subnet-cccc']
 
-# Only for ocp_cluster_publish: External (install_aws.yaml path, or cf_existing_vpc): subnets routed to an internet gateway,
+# Only for ocp_cluster_publish: External with cf_existing_vpc: subnets routed to an internet gateway,
 # for the internet-facing API load balancer. In an ISO region they face that partition's network.
 public_subnet_ids: []
 
 # CloudFormation path (cloudformation/c2s/): cloudformation_preflight.yaml checks the region and writes
 # every stack's parameter file from these; cloudformation_targets.yaml registers the nodes.
 # Full list with defaults: roles/provision_aws/defaults/main.yml and docs/vars-aws.md.
-infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack, the generate_ignition rewrite, and the
-                                          # install_aws.yaml node tag kubernetes.io/cluster/<id> (both paths)
+infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack and the generate_ignition rewrite
 #vpc_cidr: 10.0.0.0/16
 #cf_az_count: 3                           # upper bound; lowered to what the region offers
 #cf_egress_mode: none                     # nat, nat-shared (one NAT gateway for all AZs) or none
@@ -78,22 +71,17 @@ infrastructure_id: 'mycluster-a1b2c'      # fixed infra ID: every stack, the gen
 #cf_vpc_endpoint_service_prefix: com.amazonaws
 #cf_create_sts_endpoint: false
 #external_api_allowed_cidr: ''            # required for ocp_cluster_publish: External
-#aws_nlb_security_groups: false           # true: security groups on the API NLBs (02 NlbSecurityGroups); CloudFormation path only, and turning it on for an existing cluster replaces the NLBs
+#aws_nlb_security_groups: false           # true: security groups on the API NLBs (02 NlbSecurityGroups); turning it on for an existing cluster replaces the NLBs
 #cf_bootstrap_ignition_location: 's3://<bucket>/bootstrap.ign'
 #cf_targets_bootstrap_state: present      # absent after bootstrap completes
 
-# Both paths. The preflight checks each type in every AZ used. Bootstrap needs 4 vCPU and 16 GB.
+# The preflight checks each type in every AZ used. Bootstrap needs 4 vCPU and 16 GB.
 ec2_instance_type:
   bootstrap: m5.xlarge
   master: m5.xlarge
   worker: m5.2xlarge
 
-ec2_volume_size_root:
-  bootstrap: 50
-  master: 50
-  worker: 50
-
-# Both paths: instance profiles (must exist; cloudformation/c2s/iam_roles.yaml creates these names), root
+# Instance profiles (must exist; cloudformation/c2s/iam_roles.yaml creates these names), root
 # volume type and IMDS token setting. Defaults shown.
 #aws_instance_profiles:
 #  bootstrap: openshift4-bootstrap-profile
@@ -101,6 +89,3 @@ ec2_volume_size_root:
 #  worker: openshift4-worker-profile
 #aws_root_volume_type: gp3
 #aws_metadata_http_tokens: optional        # required for IMDSv2 only
-
-# install_aws.yaml --tags bootstrap_complete: also terminate the bootstrap node (default false).
-#aws_terminate_bootstrap: false
