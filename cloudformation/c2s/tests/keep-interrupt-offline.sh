@@ -219,6 +219,7 @@ have "c. CSR loop ran" "$tmp/c.calls" "oc get csr"
 check "c. teardown did not run" 0 "$(grep -cF 'cloudformation delete-stack' "$tmp/c.calls")"
 absent "c. no teardown stage in the output" "$tmp/c.out" "== stage teardown"
 have "c. output says teardown was skipped (--keep)" "$tmp/c.out" "teardown skipped (--keep)"
+have "c. teardown hint is a real run (--teardown-only --yes)" "$tmp/c.out" "--teardown-only --yes"
 check "c. no stray processes (the CSR sleeper died with the loop)" \
   yes "$(wait_no_strays && echo yes || echo no)"
 

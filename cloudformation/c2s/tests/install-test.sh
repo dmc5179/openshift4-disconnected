@@ -805,6 +805,10 @@ leftover_checks() {
 }
 
 # ---------------------------------------------------------------- trap: teardown on exit
+teardown_hint() { # the rerun that deletes what this run left: --yes (else a dry run), --iam if used
+  echo "  $0 --vars $vars_file --inventory $inventory --teardown-only --yes$($do_iam && echo " --iam")"
+}
+
 stopped_print() {
   echo
   echo "stopped after stage: ${stopped_at:-<none>}"
@@ -815,7 +819,7 @@ stopped_print() {
   $bucket_created && echo "  ignition bucket $bucket"
   [ -d "$ign_dir" ] && echo "  ignition dir $ign_dir (holds credentials)"
   echo "tear down with:"
-  echo "  $0 --vars $vars_file --inventory $inventory --teardown-only"
+  teardown_hint
 }
 
 # shellcheck disable=SC2329 # called by the EXIT/INT/TERM trap
@@ -832,7 +836,7 @@ cleanup() {
       # A kept run leaves everything behind: say so (header "Skipped with --keep") and point at
       # the --teardown-only rerun that cleans it up.
       echo "teardown skipped (--keep): tear down later with:"
-      echo "  $0 --vars $vars_file --inventory $inventory --teardown-only"
+      teardown_hint
     fi
     echo "failures: $fails"
     exit "$fails"
