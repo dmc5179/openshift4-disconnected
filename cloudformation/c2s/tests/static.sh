@@ -41,6 +41,8 @@ echo "== install-test.sh *.apps existence check (offline)"
 "$here/apps-records-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
+echo "== bastion.sh create/teardown with a stub aws (offline)"
+"$here/bastion-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 # Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or
