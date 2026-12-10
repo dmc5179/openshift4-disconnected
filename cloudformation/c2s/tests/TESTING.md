@@ -167,9 +167,9 @@ passed, and offline test code.
 | Components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (ISO partitions the installer misses: `aws-iso-f` today) | ISO-F only today | customer install | R1 |
 | Customer-built RHCOS AMI | Red Hat publishes none for ISO | customer install | A6 |
 | Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | customer install | B6, B7 |
-| NLBs accept security groups (the templates don't use them) | Every ISO region accepts them (Dan, 2026-12-07); earlier notes said the opposite | C10 | P1 |
+| NLBs accept security groups (optional in the templates: `NlbSecurityGroups` / `aws_nlb_security_groups`, off by default) | Every ISO region accepts them (Dan, 2026-12-07); earlier notes said the opposite | C10 | P1 |
 | What "external" reaches (the partition's network) and its public DNS | Partition network | customer install | P5 |
-| ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | customer install (the SDK gap itself: C2, C8) | B9, C8 |
+| ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | customer install (the SDK gap itself: C2) | B9, C8 |
 | install-config `serviceEndpoints` hostnames answer (Route 53 and IAM global per partition) | Only ISO partitions have them; L0 checks them against the AWS SDK partition data only | C6 | P16 |
 
 ## Results that would change ISO-side work
