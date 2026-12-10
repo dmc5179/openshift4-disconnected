@@ -14,7 +14,9 @@
 #   vpc             preflight + create <infra>-vpc (01). With cf_existing_vpc: true in the vars file,
 #                   preflight only: no 01 stack, the VPC is vpc_id (and teardown never deletes it)
 #   infra-security  preflight + create <infra>-infra (02), preflight again + create
-#                   <infra>-security (03: its file is pending until 02 exists)
+#                   <infra>-security (03: its file is pending until 02 exists). With
+#                   cf_existing_security_groups: true in the vars file, only 02: 04-06 take the
+#                   caller's master/worker security group IDs and teardown never deletes them
 #   dns             private zone <cluster>.<base> in the VPC (unless aws_private_zone_id), alias
 #                   api-int and api to the internal NLB; External: api in the public zone to the
 #                   external NLB; NLB names and zone IDs come from 02's outputs
@@ -61,7 +63,7 @@ c2s=$(dirname "$here")
 repo=$(dirname "$(dirname "$c2s")")
 playbooks=$repo/playbooks
 
-usage() { sed -n '2,39p' "$0"; }
+usage() { sed -n '2,41p' "$0"; }
 
 # ---------------------------------------------------------------- options
 vars_file=""
@@ -120,6 +122,16 @@ case $(vget cf_existing_vpc false | tr "[:upper:]" "[:lower:]") in
   *) existing_vpc=false ;;
 esac
 vpc_id=$(vget vpc_id)
+# cf_existing_security_groups (A30): no 03 stack; 04-06 take the master/worker security group IDs
+# from cf_master_security_group_id / cf_worker_security_group_id instead of 03's outputs (the
+# preflight checks that the groups exist and sit in vpc_id). Teardown deletes no 03 stack and
+# never touches the caller's groups.
+case $(vget cf_existing_security_groups false | tr "[:upper:]" "[:lower:]") in
+  true|yes|on|1) existing_sgs=true ;;
+  *) existing_sgs=false ;;
+esac
+master_sg_id=$(vget cf_master_security_group_id)
+worker_sg_id=$(vget cf_worker_security_group_id)
 # C5: region_ca (README "Order" step 0: the CA that signs every AWS endpoint in an ISO region, S3
 # included) and the ingress operator's DNS management policy (README "Order" step 9). region_ca also
 # feeds 04's RegionCertificateAuthority through the vars file; checked for the ISO partitions after
@@ -153,6 +165,10 @@ missing=()
 [ -n "$cf_bootstrap_ignition_location" ] || missing+=(cf_bootstrap_ignition_location)
 [ -n "$mirror_base" ] || missing+=(mirror_base)
 $existing_vpc && { [ -n "$vpc_id" ] || missing+=("vpc_id (cf_existing_vpc is true)"); }
+$existing_sgs && {
+  [ -n "$master_sg_id" ] || missing+=("cf_master_security_group_id (cf_existing_security_groups is true)")
+  [ -n "$worker_sg_id" ] || missing+=("cf_worker_security_group_id (cf_existing_security_groups is true)")
+}
 [ "${#missing[@]}" -eq 0 ] || { echo "missing required variables: ${missing[*]}" >&2; exit 2; }
 case $worker_count in ''|*[!0-9]*) echo "worker_count must be a number, got '$worker_count'" >&2; exit 2 ;; esac
 
@@ -487,6 +503,12 @@ stage_vpc() {
 stage_infra_security() {
   preflight || return 1
   cfn_create "$infrastructure_id-infra" 02_cluster_infra.yaml || return 1
+  if $existing_sgs; then
+    # A30: the master/worker security groups already exist (cf_existing_security_groups); 04-06
+    # take their IDs from the variables, so there is no 03 stack and nothing to delete later.
+    echo "existing security groups $master_sg_id, $worker_sg_id (cf_existing_security_groups): no $infrastructure_id-security stack"
+    return 0
+  fi
   # 03's parameter file is only written once 02 exists (the NLB security group outputs), so run
   # the preflight again between the two stacks.
   preflight || return 1
@@ -697,10 +719,17 @@ stage_teardown() {
   local s
   while read -r s; do cfn_delete "$s" || echo "WARN: $s not deleted"; done < <(worker_stacks)
   # -bootstrap too: a run that fails or stops before the bootstrap stage still has it.
-  for s in "$infrastructure_id-bootstrap" "$infrastructure_id-masters" "$infrastructure_id-security" \
-           "$infrastructure_id-infra"; do
+  for s in "$infrastructure_id-bootstrap" "$infrastructure_id-masters"; do
     cfn_delete "$s" || echo "WARN: $s not deleted"
   done
+  # A30 (cf_existing_security_groups): no 03 stack was created, and the caller's security groups
+  # ($master_sg_id / $worker_sg_id) are never deleted — nothing in this teardown deletes a group.
+  if $existing_sgs; then
+    echo "kept: existing security groups $master_sg_id, $worker_sg_id (cf_existing_security_groups)"
+  else
+    cfn_delete "$infrastructure_id-security" || echo "WARN: $infrastructure_id-security not deleted"
+  fi
+  cfn_delete "$infrastructure_id-infra" || echo "WARN: $infrastructure_id-infra not deleted"
   # An existing VPC (cf_existing_vpc) belongs to someone else: never delete it.
   if $existing_vpc; then
     echo "kept: existing VPC $vpc_id (cf_existing_vpc)"
