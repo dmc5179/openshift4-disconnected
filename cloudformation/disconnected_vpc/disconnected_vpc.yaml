@@ -29,17 +29,10 @@ Parameters:
     Type: Number
 
   AmiId:
-    Type: String
-    Default: '/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2'
-    Description: AMI ID pointer in AWS Systems Manager Parameter Store. Default value points to the
-      latest Amazon Linux 2 AMI ID.
-
-  NatAmiId:
-    Type: String
-    Default: ''
-    Description: AMI ID for the NAT/proxy instance. Leave empty to use AmiId (an SSM parameter
-      path); required in partitions without the public Amazon Linux SSM parameters, such as the ISO
-      partitions.
+    Type: AWS::EC2::Image::Id
+    Description: AMI ID for the NAT/proxy instance, in this region. Required, no default and no
+      Systems Manager lookup. The user data uses yum, iptables and squid, so use Amazon Linux 2 or a
+      RHEL-family image with yum.
 
   KeyName:
     Type: AWS::EC2::KeyPair::KeyName
@@ -84,7 +77,7 @@ Metadata:
     - Label:
         default: "NAT/Proxy Instance"
       Parameters:
-      - NatAmiId
+      - AmiId
     ParameterLabels:
       AvailabilityZoneCount:
         default: "Availability Zone Count"
@@ -92,13 +85,12 @@ Metadata:
         default: "VPC CIDR"
       SubnetBits:
         default: "Bits Per Subnet"
-      NatAmiId:
-        default: "NAT/Proxy AMI ID (leave empty to use AmiId)"
+      AmiId:
+        default: "NAT/Proxy AMI ID"
 
 Conditions:
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
-  HasNatAmiId: !Not [!Equals ['', !Ref NatAmiId]]
 
 Resources:
 
@@ -330,7 +322,6 @@ Resources:
           - sts:AssumeRole
       Path: /
       ManagedPolicyArns:
-      - arn:aws:iam::aws:policy/service-role/AmazonEC2RoleforSSM
       - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
       Policies:
       - PolicyName: root
@@ -383,7 +374,7 @@ Resources:
   NATInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: !If [HasNatAmiId, !Ref NatAmiId, !Sub '{{resolve:ssm:${AmiId}}}']
+      ImageId: !Ref AmiId
       InstanceType: !Ref InstanceType
       IamInstanceProfile: !Ref NATInstanceProfile
       KeyName: !Ref KeyName
