@@ -653,8 +653,7 @@ stage_teardown() {
     purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
   fi
   # 5. The local ignition dir holds the kubeconfig and the kubeadmin password.
-  #    generate_ignition also keeps a copy of install-config.yaml (pull secret inside) beside it.
-  run rm -rf -- "$ign_dir" "$mirror_base/$ocp_cluster_name-install-config.yaml"
+  run rm -rf -- "$ign_dir"
   # 6. Leftover check scoped to this infra ID (left.sh).
   leftover_checks
 }
