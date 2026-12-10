@@ -82,9 +82,52 @@ Parameters:
     Default: t3.large
     Description: Instance type to use to launch the Registry instance.
 
+  NatAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      AMI ID for the NAT/proxy (Squid) instance. The user data expects RHEL 9 x86_64: it uses
+      yum, firewalld and squid, and trusts the Red Hat RHUI client cert
+      (/etc/pki/rhui/cdn.redhat.com-chain.crt), so use an RHUI-enabled RHEL 9 AMI for the region.
+    AllowedPattern: ^ami-[0-9a-f]+$
+
+  HelperAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      AMI ID for the helper/bastion instance. The user data expects RHEL 9 x86_64: it uses dnf,
+      SELinux restorecon and the ec2-user home directory, and downloads the rhel9 openshift
+      client/installer tarballs.
+    AllowedPattern: ^ami-[0-9a-f]+$
+
+  RegistryAmiId:
+    Type: AWS::EC2::Image::Id
+    Description: >-
+      AMI ID for the registry instance. The user data expects RHEL 9 x86_64 (dnf, SELinux
+      restorecon, ec2-user) — the same image as HelperAmiId, kept as a separate parameter so
+      the two instances can be patched or rebased independently.
+    AllowedPattern: ^ami-[0-9a-f]+$
+
 Metadata:
   AWS::CloudFormation::Interface:
+    ParameterLabels:
+      AvailabilityZoneCount:
+        default: "Availability Zone Count"
+      VpcCidr:
+        default: "VPC CIDR"
+      SubnetBits:
+        default: "Bits Per Subnet"
+      NatAmiId:
+        default: "NAT Instance AMI (RHEL 9 x86_64)"
+      HelperAmiId:
+        default: "Helper/Bastion Instance AMI (RHEL 9 x86_64)"
+      RegistryAmiId:
+        default: "Registry Instance AMI (RHEL 9 x86_64)"
     ParameterGroups:
+    - Label:
+        default: "AMI IDs (required, per region)"
+      Parameters:
+      - NatAmiId
+      - HelperAmiId
+      - RegistryAmiId
     - Label:
         default: "Network Configuration"
       Parameters:
@@ -94,25 +137,6 @@ Metadata:
         default: "Availability Zones"
       Parameters:
       - AvailabilityZoneCount
-    ParameterLabels:
-      AvailabilityZoneCount:
-        default: "Availability Zone Count"
-      VpcCidr:
-        default: "VPC CIDR"
-      SubnetBits:
-        default: "Bits Per Subnet"
-
-Mappings:
-  RHELMap:
-    us-east-1:
-      HVM64: ami-0b4466ff0aec45222
-    us-east-2:
-      HVM64: ami-002acc74c401fa86b # RHEL 9.5
-    us-west-1:
-      HVM64: ami-02bfa5a117cd76b94
-    eu-west-1:
-      HVM64: ami-01810eb03ac7f790c
-
 
 Conditions:
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
@@ -348,7 +372,7 @@ Resources:
           - sts:AssumeRole
       Path: /
       ManagedPolicyArns:
-      - arn:aws:iam::aws:policy/CloudWatchAgentServerPolicy
+      - !Sub 'arn:${AWS::Partition}:iam::aws:policy/CloudWatchAgentServerPolicy'
       Policies:
       - PolicyName: root
         PolicyDocument:
@@ -396,7 +420,7 @@ Resources:
   NATInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: !FindInMap [RHELMap, !Ref "AWS::Region", HVM64]
+      ImageId: !Ref NatAmiId
       InstanceType: !Ref NATInstanceType
       IamInstanceProfile: !Ref NATInstanceProfile
       KeyName: !Ref KeyName
@@ -624,7 +648,7 @@ Resources:
   HelperInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: !FindInMap [RHELMap, !Ref "AWS::Region", HVM64]
+      ImageId: !Ref HelperAmiId
       IamInstanceProfile: !Ref HelperInstanceProfile
       InstanceType: !Ref BastionInstanceType
       KeyName: !Ref KeyName
@@ -792,7 +816,7 @@ Resources:
     Type: AWS::EC2::Instance
     DependsOn: HelperInstanceWaitCondition
     Properties:
-      ImageId: !FindInMap [RHELMap, !Ref "AWS::Region", HVM64]
+      ImageId: !Ref RegistryAmiId
       IamInstanceProfile: !Ref RegistryInstanceProfile
       InstanceType: !Ref RegistryInstanceType
       KeyName: !Ref KeyName
