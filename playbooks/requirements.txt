@@ -3,8 +3,7 @@
 #   pip install -r requirements.txt
 #
 # Minimums are taken from the installed amazon.aws 11.1.0 collection requirements.txt
-# (~/.ansible/collections/ansible_collections/amazon/aws/requirements.txt). install_aws.yaml also
-# installs boto/botocore/boto3 at runtime (provision_aws/vars/main.yml pip_deps); listing them here
+# (~/.ansible/collections/ansible_collections/amazon/aws/requirements.txt); listing them here
 # keeps live runs from depending on whatever versions the host happens to have.
 boto3>=1.35.0
 botocore>=1.35.0

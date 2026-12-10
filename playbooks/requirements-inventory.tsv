@@ -1,47 +1,16 @@
 # Module inventory for the AWS playbooks and every role/task file they pull in.
 # Format: module<TAB>collection<TAB>file:line   (one row per task use; short names resolved to FQCNs)
 # Files in scope:
-#   playbooks/install_aws.yaml -> provision_aws tasks: security_groups, load_balancer, create_nodes,
-#       bootstrap_complete (main.yml/add_node.yml are stubs, not imported)
 #   playbooks/cloudformation_preflight.yaml -> provision_aws tasks: cloudformation_preflight, cloudformation_params
 #   playbooks/cloudformation_targets.yaml -> provision_aws tasks: cloudformation_targets
 #   playbooks/generate_ignition.yaml -> generate_ignition tasks: main.yml, stage.yml,
 #       aws_cloud_ca_manifest.yml, aws_cloud_ca_bootstrap.yml (via include_tasks)
 # Commented-out tasks are not listed.
-pip	ansible.builtin	playbooks/install_aws.yaml:15
-import_role	ansible.builtin	playbooks/install_aws.yaml:21
-import_role	ansible.builtin	playbooks/install_aws.yaml:28
-import_role	ansible.builtin	playbooks/install_aws.yaml:42
-import_role	ansible.builtin	playbooks/install_aws.yaml:51
 import_role	ansible.builtin	playbooks/cloudformation_preflight.yaml:15
 import_role	ansible.builtin	playbooks/cloudformation_preflight.yaml:23
 import_role	ansible.builtin	playbooks/cloudformation_targets.yaml:18
 import_role	ansible.builtin	playbooks/generate_ignition.yaml:8
 import_role	ansible.builtin	playbooks/generate_ignition.yaml:17
-set_fact	ansible.builtin	playbooks/roles/provision_aws/tasks/security_groups.yml:8
-ec2_security_group	amazon.aws	playbooks/roles/provision_aws/tasks/security_groups.yml:13
-ec2_security_group	amazon.aws	playbooks/roles/provision_aws/tasks/security_groups.yml:24
-elb_target_group	community.aws	playbooks/roles/provision_aws/tasks/load_balancer.yml:4
-elb_target_group	community.aws	playbooks/roles/provision_aws/tasks/load_balancer.yml:24
-elb_target_group	community.aws	playbooks/roles/provision_aws/tasks/load_balancer.yml:45
-assert	ansible.builtin	playbooks/roles/provision_aws/tasks/load_balancer.yml:66
-elb_network_lb	community.aws	playbooks/roles/provision_aws/tasks/load_balancer.yml:72
-assert	ansible.builtin	playbooks/roles/provision_aws/tasks/load_balancer.yml:92
-elb_network_lb	community.aws	playbooks/roles/provision_aws/tasks/load_balancer.yml:103
-assert	ansible.builtin	playbooks/roles/provision_aws/tasks/create_nodes.yml:20
-set_fact	ansible.builtin	playbooks/roles/provision_aws/tasks/create_nodes.yml:44
-ec2_instance	amazon.aws	playbooks/roles/provision_aws/tasks/create_nodes.yml:66
-ec2_instance_info	amazon.aws	playbooks/roles/provision_aws/tasks/create_nodes.yml:109
-set_fact	ansible.builtin	playbooks/roles/provision_aws/tasks/create_nodes.yml:118
-assert	ansible.builtin	playbooks/roles/provision_aws/tasks/create_nodes.yml:124
-elb_target_group_info	community.aws	playbooks/roles/provision_aws/tasks/create_nodes.yml:137
-elb_target	community.aws	playbooks/roles/provision_aws/tasks/create_nodes.yml:145
-ec2_instance_info	amazon.aws	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:9
-set_fact	ansible.builtin	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:19
-elb_target_group_info	community.aws	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:23
-elb_target	community.aws	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:32
-ec2_instance	amazon.aws	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:46
-debug	ansible.builtin	playbooks/roles/provision_aws/tasks/bootstrap_complete.yml:57
 assert	ansible.builtin	playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml:20
 set_fact	ansible.builtin	playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml:41
 assert	ansible.builtin	playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml:47
