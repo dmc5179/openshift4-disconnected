@@ -537,10 +537,10 @@ stage_install() {
     router_zid="<router-nlb-zone-id>"
   fi
   if [ -z "$aws_private_zone_id" ]; then
-    alias_record "$priv_zone" "*.$dom" "$router_zid" "$router_dns" || return 1
+    alias_record "$priv_zone" "*.apps.$dom" "$router_zid" "$router_dns" || return 1
   fi
   if [ "$publish" = external ] && [ -z "$aws_public_zone_id" ]; then
-    alias_record "$pub_zone" "*.$dom" "$router_zid" "$router_dns" || return 1
+    alias_record "$pub_zone" "*.apps.$dom" "$router_zid" "$router_dns" || return 1
   fi
 }
 
@@ -653,7 +653,8 @@ stage_teardown() {
     purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
   fi
   # 5. The local ignition dir holds the kubeconfig and the kubeadmin password.
-  run rm -rf -- "$ign_dir"
+  #    generate_ignition also keeps a copy of install-config.yaml (pull secret inside) beside it.
+  run rm -rf -- "$ign_dir" "$mirror_base/$ocp_cluster_name-install-config.yaml"
   # 6. Leftover check scoped to this infra ID (left.sh).
   leftover_checks
 }
