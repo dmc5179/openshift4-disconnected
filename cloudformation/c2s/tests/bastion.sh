@@ -8,7 +8,7 @@
 # host /32 (the workstation's address): 22 from one place, nothing else, never 0.0.0.0/0.
 #
 #   bastion.sh create   --vpc-stack <01 stack name> --ssh-cidr <a.b.c.d/32> --name <prefix>
-#                       [--region <r>] [--ami <ami-id>] [--key-dir <dir>]
+#                       --ami <ami-id> [--region <r>] [--key-dir <dir>]
 #                       [--instance-type t3.micro] [--dry-run]
 #   bastion.sh info     --name <prefix> [--region <r>] [--key-dir <dir>]
 #   bastion.sh teardown --name <prefix> [--region <r>] [--key-dir <dir>] [--dry-run]
@@ -16,9 +16,9 @@
 # --region defaults to $AWS_REGION; --key-dir to ./bastion-keys. create generates an ed25519 key
 # <key-dir>/<prefix>-bastion (mode 600), imports it as key pair <prefix>-bastion, creates security
 # group <prefix>-bastion (tcp/22 from the /32 only) in the 01 stack's VPC and runs the instance in
-# its first public subnet, tagged Name=<prefix>-bastion (instance and volume). The AMI is --ami,
-# or the latest AL2023 x86_64 from SSM Parameter Store — that public parameter does not exist in
-# the ISO partitions (us-iso-*, us-isob-*), so there --ami is required. create ends with the
+# its first public subnet, tagged Name=<prefix>-bastion (instance and volume). The AMI is the
+# required --ami (no Systems Manager lookup; any image with sshd, e.g. Amazon Linux or RHEL, found
+# with `aws ec2 describe-images`). create ends with the
 # public IP and two ready-to-paste lines: the ssh -D command, and the HTTPS_PROXY/NO_PROXY values
 # for the shell that runs oc / openshift-install (NO_PROXY keeps the AWS endpoints, instance
 # metadata and localhost off the SOCKS proxy). info prints the same for a running bastion.
@@ -75,7 +75,6 @@ export AWS_REGION=$region AWS_DEFAULT_REGION=$region AWS_PAGER=""
 key_name=$name-bastion      # key pair, security group and Name tag all share this name
 key_file=$key_dir/$key_name # local private key
 sg_name=$key_name
-ssm_ami_param=/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
 
 fails=0
 check() { # check <description> <expected> <actual> (the teardown leftover check)
@@ -125,7 +124,7 @@ instance_create() { # instance_create -> the new instance's ID (placeholder on a
 
 # ---------------------------------------------------------------- create
 do_create() {
-  local stack_json public_subnets subnet ami_json sg_id iid json ip
+  local stack_json public_subnets subnet sg_id iid json ip
 
   # 1. VPC and a public subnet from the 01 stack's outputs (one describe-stacks call). With
   #    Publish=Internal and EgressMode=none, 01's PublicSubnetIds output does not exist at all
@@ -155,21 +154,9 @@ do_create() {
   subnet=${public_subnets%%,*} # comma-separated; the first is fine (all are public)
   echo "VPC: $vpc_id, public subnet: $subnet (of: $public_subnets)"
 
-  # 2. AMI: --ami wins; otherwise the AL2023 latest parameter, which does not exist in the ISO
-  #    partitions — there the message has to send the user to --ami.
-  if [ -n "$ami" ]; then
-    echo "AMI: $ami (--ami)"
-  else
-    echo "AMI: $ssm_ami_param (latest AL2023 x86_64)"
-    ami_json=$(run_get '{"Parameter":{"Value":"<ami-id>"}}' \
-      aws ssm get-parameter --name "$ssm_ami_param" --output json) || {
-      echo "FAIL: cannot read $ssm_ami_param from SSM Parameter Store." >&2
-      echo "That public parameter does not exist in the AWS ISO partitions (us-iso-*, us-isob-*)." >&2
-      echo "Pass --ami <ami-id> with an AMI that exists in $region." >&2
-      exit 1
-    }
-    ami=$(jq -r '.Parameter.Value' <<<"$ami_json")
-  fi
+  # 2. AMI: --ami only (checked in the create case below). No Systems Manager lookup: SSM is not a
+  #    dependency of this repo, and its public AMI parameters don't exist in the ISO partitions.
+  echo "AMI: $ami"
 
   # 3. Local ed25519 key, imported as a key pair. Refuse to clobber an existing local key.
   if [ -e "$key_file" ] || [ -e "$key_file.pub" ]; then
@@ -355,6 +342,10 @@ case $cmd in
       echo "refusing --ssh-cidr '$ssh_cidr': must be a single host a.b.c.d/32 (not 0.0.0.0/0, not wider)" >&2
       exit 2
     fi
+    [[ $ami =~ ^ami-[0-9a-f]+$ ]] || {
+      echo "create requires --ami <ami-id>: an Amazon Linux or RHEL AMI in $region (sshd with TCP forwarding)" >&2
+      exit 2
+    }
     do_create
     ;;
   info) do_info ;;

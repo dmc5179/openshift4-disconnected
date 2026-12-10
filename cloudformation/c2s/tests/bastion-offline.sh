@@ -3,7 +3,7 @@
 # call) to a file and answers with canned JSON, so create/info/teardown run here with no
 # credentials and no network. Checks: the create call order and shapes (exactly one tcp/22 rule
 # from the given /32, HttpTokens=required, no --iam-instance-profile, no --user-data, the first
-# public subnet, both tags), the /32 refusal before any AWS call, --ami skipping the SSM lookup,
+# public subnet, both tags, the given AMI, no ssm call), the /32 and --ami refusals before any AWS call,
 # --dry-run making zero stub calls, the teardown order with the local key removed, and teardown
 # with nothing to delete exiting 0. Terminate/delete calls flip a state file so later describe
 # lookups answer "gone", the way a real account would — the leftover PASS lines verify that path.
@@ -40,7 +40,6 @@ case $* in
   *delete-security-group*)         printf 'sg\n' >>"$STUB_STATE"; echo '{"Return":true}' ;;
   *delete-key-pair*)               printf 'key\n' >>"$STUB_STATE"; echo '{"Return":true}' ;;
   *describe-stacks*)               cat "$STUB_DIR/describe-stacks.json" ;;
-  *get-parameter*)                 cat "$STUB_DIR/get-parameter.json" ;;
   *import-key-pair*)               echo '{"KeyName":"stub","KeyFingerprint":"aa:bb:cc:dd:00:11"}' ;;
   *create-security-group*)         cat "$STUB_DIR/create-security-group.json" ;;
   *authorize-security-group-ingress*) echo '{"Return":true}' ;;
@@ -55,7 +54,6 @@ EOF
 chmod +x "$work/aws"
 
 printf '%s' '{"Stacks":[{"StackName":"t1-vpc","Outputs":[{"OutputKey":"VpcId","OutputValue":"vpc-0stack1"},{"OutputKey":"PublicSubnetIds","OutputValue":"subnet-pub1,subnet-pub2"}]}]}' >"$stub_dir/describe-stacks.json"
-printf '%s' '{"Parameter":{"Name":"/aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64","Value":"ami-0al2023"}}' >"$stub_dir/get-parameter.json"
 printf '%s' '{"GroupId":"sg-0bastion","Return":true}' >"$stub_dir/create-security-group.json"
 printf '%s' '{"Instances":[{"InstanceId":"i-0bastion"}]}' >"$stub_dir/run-instances.json"
 printf '%s' '{"Reservations":[{"Instances":[{"InstanceId":"i-0bastion","State":{"Name":"running"},"PublicIpAddress":"198.51.100.23"}]}]}' >"$stub_dir/describe-instances.json"
@@ -76,17 +74,16 @@ run_bastion() { # run_bastion <bastion.sh args...>: output in $out, exit code in
 calls() { # calls <alternation> -> the tracked subcommand tokens, in call order, space-joined
   grep -ohE "$1" "$log" 2>/dev/null | tr '\n' ' ' | sed 's/ $//'
 }
-create_seq='describe-stacks|get-parameter|import-key-pair|create-security-group|authorize-security-group-ingress|run-instances|instance-running|describe-instances'
+create_seq='describe-stacks|import-key-pair|create-security-group|authorize-security-group-ingress|run-instances|instance-running|describe-instances'
 teardown_seq='terminate-instances|instance-terminated|delete-security-group|delete-key-pair'
-no_ssm_seq='describe-stacks|import-key-pair|create-security-group|authorize-security-group-ingress|run-instances|instance-running|describe-instances'
 
 # ---------------------------------------------------------------- a. create: call order and shapes
 echo "== create (stub aws, canned answers)"
 run_bastion create --vpc-stack t1-vpc --ssh-cidr 203.0.113.7/32 --name t1 --region us-east-1 \
-  --key-dir "$work/keys"
+  --ami ami-0abc123 --key-dir "$work/keys"
 check "create exits 0" 0 "$rc"
 check "create call order" \
-  "describe-stacks get-parameter import-key-pair create-security-group authorize-security-group-ingress run-instances instance-running describe-instances" \
+  "describe-stacks import-key-pair create-security-group authorize-security-group-ingress run-instances instance-running describe-instances" \
   "$(calls "$create_seq")"
 check "exactly one ingress rule: tcp 22 from the /32, nothing else" \
   "ec2 authorize-security-group-ingress --group-id sg-0bastion --protocol tcp --port 22 --cidr 203.0.113.7/32" \
@@ -98,6 +95,8 @@ check "run-instances has no --user-data" no "$(grep -q -- '--user-data' <<<"$ri"
 check "run-instances: first public subnet of the 01 stack" yes "$(grep -q -- '--subnet-id subnet-pub1 ' <<<"$ri" && echo yes || echo no)"
 check "run-instances: public IP requested" yes "$(grep -q -- '--associate-public-ip-address' <<<"$ri" && echo yes || echo no)"
 check "instance and volume tagged Name=t1-bastion" 2 "$(grep -o 'Value=t1-bastion' <<<"$ri" | wc -l)"
+check "run-instances uses the given AMI" yes "$(grep -q -- '--image-id ami-0abc123 ' <<<"$ri" && echo yes || echo no)"
+check "no Systems Manager (ssm) call" 0 "$(grep -c '^ssm ' "$log")"
 check "private key mode 600" 600 "$(stat -c %a "$work/keys/t1-bastion")"
 check "prints the public IP" yes "$(grep -q '198.51.100.23' <<<"$out" && echo yes || echo no)"
 check "prints the ssh -D line" yes "$(grep -q -- '-D 127.0.0.1:1080 ec2-user@198.51.100.23' <<<"$out" && echo yes || echo no)"
@@ -107,30 +106,31 @@ check "prints the HTTPS_PROXY/NO_PROXY line" yes \
 # ---------------------------------------------------------------- b. /32 refusals, before any AWS call
 echo "== --ssh-cidr refusals (before any AWS call)"
 run_bastion create --vpc-stack t1-vpc --ssh-cidr 0.0.0.0/0 --name t1 --region us-east-1 \
-  --key-dir "$work/keys-bad"
+  --ami ami-0abc123 --key-dir "$work/keys-bad"
 check "0.0.0.0/0 exits nonzero" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
 check "0.0.0.0/0 makes no AWS calls" 0 "$(wc -l <"$log")"
 check "refusal names /32" yes "$(grep -q '/32' <<<"$out" && echo yes || echo no)"
 run_bastion create --vpc-stack t1-vpc --ssh-cidr 10.0.0.0/16 --name t1 --region us-east-1 \
-  --key-dir "$work/keys-bad"
+  --ami ami-0abc123 --key-dir "$work/keys-bad"
 check "a /16 exits nonzero too" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
 check "a /16 makes no AWS calls" 0 "$(wc -l <"$log")"
 
-# ---------------------------------------------------------------- c. --ami skips the SSM lookup
-echo "== --ami skips the SSM lookup"
+# ---------------------------------------------------------------- c. --ami is required, before any AWS call
+echo "== --ami required (no AMI lookup of any kind)"
 run_bastion create --vpc-stack t1-vpc --ssh-cidr 203.0.113.7/32 --name t1 --region us-east-1 \
-  --ami ami-0custom --key-dir "$work/keys-ami"
-check "create --ami exits 0" 0 "$rc"
-check "create --ami call order (no get-parameter)" \
-  "describe-stacks import-key-pair create-security-group authorize-security-group-ingress run-instances instance-running describe-instances" \
-  "$(calls "$no_ssm_seq")"
-check "run-instances uses the given AMI" yes \
-  "$(grep ' run-instances ' "$log" | grep -q -- '--image-id ami-0custom ' && echo yes || echo no)"
+  --key-dir "$work/keys-noami"
+check "no --ami exits nonzero" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+check "no --ami makes no AWS calls" 0 "$(wc -l <"$log")"
+check "refusal names --ami" yes "$(grep -q -- '--ami' <<<"$out" && echo yes || echo no)"
+run_bastion create --vpc-stack t1-vpc --ssh-cidr 203.0.113.7/32 --name t1 --region us-east-1 \
+  --ami /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64 --key-dir "$work/keys-noami"
+check "an SSM parameter path as --ami is refused" yes "$([ "$rc" -ne 0 ] && echo yes || echo no)"
+check "an SSM parameter path makes no AWS calls" 0 "$(wc -l <"$log")"
 
 # ---------------------------------------------------------------- d. --dry-run: zero AWS calls
 echo "== --dry-run makes zero AWS calls"
 run_bastion create --vpc-stack t1-vpc --ssh-cidr 203.0.113.7/32 --name t1 --region us-east-1 \
-  --key-dir "$work/keys-dry" --dry-run
+  --ami ami-0abc123 --key-dir "$work/keys-dry" --dry-run
 check "create --dry-run exits 0" 0 "$rc"
 check "create --dry-run makes no stub calls" 0 "$(wc -l <"$log")"
 check "create --dry-run prints the commands" yes "$(grep -q '^DRY RUN:' <<<"$out" && echo yes || echo no)"
