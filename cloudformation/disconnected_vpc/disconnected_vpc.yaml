@@ -29,10 +29,17 @@ Parameters:
     Type: Number
 
   AmiId:
-    Type: 'AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>'
+    Type: String
     Default: '/aws/service/ami-amazon-linux-latest/amzn2-ami-hvm-x86_64-gp2'
     Description: AMI ID pointer in AWS Systems Manager Parameter Store. Default value points to the
       latest Amazon Linux 2 AMI ID.
+
+  NatAmiId:
+    Type: String
+    Default: ''
+    Description: AMI ID for the NAT/proxy instance. Leave empty to use AmiId (an SSM parameter
+      path); required in partitions without the public Amazon Linux SSM parameters, such as the ISO
+      partitions.
 
   KeyName:
     Type: AWS::EC2::KeyPair::KeyName
@@ -74,6 +81,10 @@ Metadata:
         default: "Availability Zones"
       Parameters:
       - AvailabilityZoneCount
+    - Label:
+        default: "NAT/Proxy Instance"
+      Parameters:
+      - NatAmiId
     ParameterLabels:
       AvailabilityZoneCount:
         default: "Availability Zone Count"
@@ -81,10 +92,13 @@ Metadata:
         default: "VPC CIDR"
       SubnetBits:
         default: "Bits Per Subnet"
+      NatAmiId:
+        default: "NAT/Proxy AMI ID (leave empty to use AmiId)"
 
 Conditions:
   DoAz3: !Equals [3, !Ref AvailabilityZoneCount]
   DoAz2: !Or [!Equals [2, !Ref AvailabilityZoneCount], Condition: DoAz3]
+  HasNatAmiId: !Not [!Equals ['', !Ref NatAmiId]]
 
 Resources:
 
@@ -369,7 +383,7 @@ Resources:
   NATInstance:
     Type: AWS::EC2::Instance
     Properties:
-      ImageId: !Ref AmiId
+      ImageId: !If [HasNatAmiId, !Ref NatAmiId, !Sub '{{resolve:ssm:${AmiId}}}']
       InstanceType: !Ref InstanceType
       IamInstanceProfile: !Ref NATInstanceProfile
       KeyName: !Ref KeyName
