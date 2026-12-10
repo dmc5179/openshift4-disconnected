@@ -37,6 +37,8 @@ echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (o
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== generate_ignition: aws-creds stringData + infra-ID rewrite (offline)"
 "$here/ignition-fixes-offline.sh" || rc=1
+echo "== install-test.sh *.apps existence check (offline)"
+"$here/apps-records-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
 

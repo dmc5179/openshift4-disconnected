@@ -24,7 +24,11 @@
 #   bootstrap       wait-for bootstrap-complete, drop the bootstrap from the target groups
 #                   (cf_targets_bootstrap_state=absent), delete the -bootstrap stack
 #   install         approve pending CSRs every 30 s in the background, wait-for install-complete
-#                   (timeout), then the *.apps alias records (README "Order" step 9, apps.sh)
+#                   (timeout), then *.apps in each zone the script owns: a Route 53 lookup first,
+#                   and an existing record is kept when ingress_dns_management_policy is Managed
+#                   (the ingress operator wrote it: the private zone carries the installer's tags,
+#                   or aws_private_zone_id/aws_public_zone_id name the zone); written otherwise
+#                   (record missing, or Unmanaged: ISO-F) (README "Order" step 9, apps.sh)
 #   verify          clusteroperators, node counts, target-group health
 #   teardown        destroy cluster, stacks in reverse, bucket, DNS, local ignition dir, leftover
 #                   check. Skipped with --keep; also run with --teardown-only. A --yes run reaches
@@ -38,6 +42,14 @@
 # --yes nothing is called: every aws/ansible/openshift-install command is printed with
 # placeholders where a value would come from AWS, and the run exits 0.
 # Exit code: the number of failed checks, like stack-test.sh.
+#
+# ISO partitions (us-iso-*, us-isob-*, us-isof-*): the AWS partition comes from the aws_region prefix
+# and is printed in the header. Every AWS endpoint there is signed by a private region CA, so the run
+# exits 2 before any stage when region_ca is empty (the playbooks need it: README "Order" step 0), and
+# for a --yes run when AWS_CA_BUNDLE is unset or not a readable file (the aws CLI, boto3 in the
+# playbooks and openshift-install need it to trust the endpoints; README "ISO region notes"). A dry
+# run only warns about the bundle. region_ca and the AWS_* values are never printed; the AWS_CA_BUNDLE
+# path is.
 
 # The stage functions and helpers are only reached through the dynamic "stage_$s" dispatch,
 # so shellcheck sees them as never invoked.
@@ -49,7 +61,7 @@ c2s=$(dirname "$here")
 repo=$(dirname "$(dirname "$c2s")")
 playbooks=$repo/playbooks
 
-usage() { sed -n '2,34p' "$0"; }
+usage() { sed -n '2,39p' "$0"; }
 
 # ---------------------------------------------------------------- options
 vars_file=""
@@ -108,6 +120,28 @@ case $(vget cf_existing_vpc false | tr "[:upper:]" "[:lower:]") in
   *) existing_vpc=false ;;
 esac
 vpc_id=$(vget vpc_id)
+# C5: region_ca (README "Order" step 0: the CA that signs every AWS endpoint in an ISO region, S3
+# included) and the ingress operator's DNS management policy (README "Order" step 9). region_ca also
+# feeds 04's RegionCertificateAuthority through the vars file; checked for the ISO partitions after
+# the header. The values are never printed.
+region_ca=$(vget region_ca)
+ingress_dns_management_policy=$(vget ingress_dns_management_policy)
+# The AWS partition from the region prefix, the regions the SDK's partition data puts in each: the
+# ISO partitions need region_ca and AWS_CA_BUNDLE (checks after the header); aws-us-gov and aws need
+# neither.
+case $aws_region in
+  us-isof-*) aws_partition=aws-iso-f ;;
+  us-isob-*) aws_partition=aws-iso-b ;;
+  us-iso-*)  aws_partition=aws-iso ;;
+  us-gov-*)  aws_partition=aws-us-gov ;;
+  *)         aws_partition=aws ;;
+esac
+# Same default as playbooks/roles/generate_ignition/defaults/main.yml: Unmanaged in ISO-F, where the
+# ingress operator's Route 53 calls fail; Managed everywhere else. The vars file wins.
+if [ -z "$ingress_dns_management_policy" ]; then
+  if [ "$aws_partition" = aws-iso-f ]; then ingress_dns_management_policy=Unmanaged
+  else ingress_dns_management_policy=Managed; fi
+fi
 
 missing=()
 [ -n "$infrastructure_id" ] || missing+=(infrastructure_id)
@@ -187,8 +221,43 @@ fi
 log_dir=${log_dir:-$here/results/$(date +%Y%m%d-%H%M%S)}
 mkdir -p "$log_dir" || exit 2
 echo "log dir: $log_dir"
-echo "infra ID: $infrastructure_id, region: $aws_region, cluster: $dom, publish: $ocp_cluster_publish"
+echo "infra ID: $infrastructure_id, region: $aws_region, partition: $aws_partition, cluster: $dom, publish: $ocp_cluster_publish"
 echo "stages: ${stages[*]}"
+
+# ---------------------------------------------------------------- ISO region inputs (C5)
+# In the ISO partitions every AWS endpoint is signed by a private region CA (README "ISO region
+# notes"): region_ca becomes 04's RegionCertificateAuthority and part of additionalTrustBundle, and
+# AWS_CA_BUNDLE lets the aws CLI, boto3 (behind the amazon.aws modules) and openshift-install trust
+# those endpoints. Fail here, before anything runs: a --yes run cannot work without either, a dry run
+# only warns about the bundle (no credentials or bundle are expected there). Values are never
+# printed; the AWS_CA_BUNDLE path is.
+case $aws_partition in
+  aws-iso|aws-iso-b|aws-iso-f)
+    if [ -z "$region_ca" ] && ! $teardown_only; then  # deleting needs no region_ca
+      echo "region_ca is empty, but $aws_region is in the $aws_partition partition: the playbooks need" >&2
+      echo "it (generate_ignition puts it into additionalTrustBundle, 04 takes it as" >&2
+      echo "RegionCertificateAuthority; see cloudformation/c2s/README.md \"Order\" step 0). Set" >&2
+      echo "region_ca in the vars file." >&2
+      exit 2
+    fi
+    if [ -n "${AWS_CA_BUNDLE:-}" ] && [ -f "$AWS_CA_BUNDLE" ] && [ -r "$AWS_CA_BUNDLE" ]; then
+      echo "AWS_CA_BUNDLE: $AWS_CA_BUNDLE"
+    elif [ -n "${AWS_CA_BUNDLE:-}" ]; then
+      if $yes; then
+        echo "AWS_CA_BUNDLE is set but not a readable file: the aws CLI, boto3 and openshift-install" >&2
+        echo "need it to trust the $aws_partition endpoints (export it to the region CA PEM file)." >&2
+        exit 2
+      fi
+      echo "WARN dry run: AWS_CA_BUNDLE is set but not a readable file (a real run would exit 2)"
+    elif $yes; then
+      echo "AWS_CA_BUNDLE is unset: the aws CLI, boto3 and openshift-install need it to trust the" >&2
+      echo "$aws_partition endpoints (export it to the region CA PEM file; README \"ISO region notes\")." >&2
+      exit 2
+    else
+      echo "WARN dry run: AWS_CA_BUNDLE is unset (export it to the region CA PEM file for a real run)"
+    fi
+    ;;
+esac
 
 # ---------------------------------------------------------------- helpers
 fails=0
@@ -287,6 +356,39 @@ alias_record() { # alias_record <zone-id> <record-name> <lb-zone-id> <lb-dns>
     "$name" "$zid" "$dns")
   run aws route53 change-resource-record-sets --hosted-zone-id "$zone" --change-batch "$batch" || return 1
   echo "record: $2 -> alias $dns (zone $zone)"
+}
+
+apps_record() { # apps_record <zone-id> <lb-zone-id> <lb-dns>: *.apps, unless the operator wrote it
+  # A 2026-12-09 run showed the ingress operator creates *.apps itself when the private zone carries
+  # the installer's tags (stage_dns sets them) or aws_private_zone_id/aws_public_zone_id name the
+  # zone, so the script's record is redundant there. Look the record up first: keep when it exists
+  # and ingress_dns_management_policy is Managed, write otherwise (record missing, or Unmanaged —
+  # ISO-F, where the operator's Route 53 calls fail and it never writes; the defaults file's
+  # ingress_dns_management_policy). jq like purge_records, not a JMESPath filter: Route 53 returns a
+  # wildcard name as "\052.apps...", not "*.apps...". apps-records-offline.sh extracts these two jq
+  # programs from here and tests them against sample Route 53 output.
+  local zone=$1 zid=$2 dns=$3 names sets n_found
+  if ! $yes; then
+    dry aws route53 list-resource-record-sets --hosted-zone-id "$zone" --query ResourceRecordSets \
+      --output json
+    printf "  rule: a '*.apps.%s.' record exists (Route 53 spells the wildcard '\\\\052.apps.%s.') and\n" "$dom" "$dom"
+    echo "  ingress_dns_management_policy is Managed (here: $ingress_dns_management_policy)"
+    echo "    -> kept: *.apps in zone $zone (managed by the ingress operator), nothing written"
+    echo "  record missing, or the policy Unmanaged ->"
+    dry aws route53 change-resource-record-sets --hosted-zone-id "$zone" \
+      --change-batch "<*.apps alias UPSERT to the router NLB>"
+    return 0
+  fi
+  names=$(jq -nc --arg d "$dom." '["*.apps.\($d)", "\\052.apps.\($d)"]')
+  sets=$(aws route53 list-resource-record-sets --hosted-zone-id "$zone" --query ResourceRecordSets \
+    --output json) || { echo "WARN: could not list the records in zone $zone"; return 1; }
+  # A count, not the matched list: an empty list "[]" is still a non-empty string.
+  n_found=$(jq --argjson n "$names" '[.[] | select(.Name as $x | $n | index($x))] | length' <<<"$sets")
+  if [ "${n_found:-0}" -gt 0 ] && [ "$ingress_dns_management_policy" = Managed ]; then
+    echo "kept: *.apps in zone $zone (managed by the ingress operator)"
+    return 0
+  fi
+  alias_record "$zone" "*.apps.$dom" "$zid" "$dns" || return 1
 }
 
 purge_records() { # purge_records <zone-id> <apps yes|no>: delete the records this script makes
@@ -515,8 +617,9 @@ stage_install() {
     kill_csr_loop; return 1; }
   kill_csr_loop
   # *.apps (README "Order" step 9, apps.sh): the router's load balancer only exists after
-  # install-complete. When aws_private_zone_id / aws_public_zone_id are set, the ingress operator
-  # manages *.apps in those zones itself, so only make the records this script owns.
+  # install-complete. Only the zones this script owns (aws_private_zone_id / aws_public_zone_id name
+  # the caller's zones, where the ingress operator manages *.apps itself), and even there the
+  # operator may have written the record already (a 2026-12-09 run): apps_record looks before writing.
   local router_dns router_zid
   if $yes; then
     router_dns=$(oc -n openshift-ingress get svc router-default \
@@ -537,10 +640,10 @@ stage_install() {
     router_zid="<router-nlb-zone-id>"
   fi
   if [ -z "$aws_private_zone_id" ]; then
-    alias_record "$priv_zone" "*.apps.$dom" "$router_zid" "$router_dns" || return 1
+    apps_record "$priv_zone" "$router_zid" "$router_dns" || return 1
   fi
   if [ "$publish" = external ] && [ -z "$aws_public_zone_id" ]; then
-    alias_record "$pub_zone" "*.apps.$dom" "$router_zid" "$router_dns" || return 1
+    apps_record "$pub_zone" "$router_zid" "$router_dns" || return 1
   fi
 }
 
