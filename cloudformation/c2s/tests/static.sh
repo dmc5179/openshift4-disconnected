@@ -10,7 +10,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 c2s=$(dirname "$here")
 repo=$(cd "$c2s/../.." && pwd)
-regions=(us-east-1 us-gov-west-1 us-iso-east-1 us-iso-west-1 us-isob-east-1)
+regions=(us-east-1 us-gov-west-1 us-iso-east-1 us-iso-west-1 us-isob-east-1 us-isob-west-1 us-isof-east-1 us-isof-south-1)
 rc=0
 
 echo "== cfn-lint (${regions[*]})"
@@ -43,9 +43,24 @@ echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
-if grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
-    | grep -vE ':[0-9]+:\s*#'; then
-  echo "literal partition or service suffix found (use \${AWS::Partition} / \${AWS::URLSuffix})"
+# Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or
+# partition suffix there would hard-code one partition. Allowed hits are listed exactly (file plus
+# line shape), each with a reason:
+# - playbooks/roles/generate_ignition/defaults/main.yml, the aws_iso_partitions map entries: that map
+#   is the partition data itself (region prefix -> partition, suffix, global region, from the AWS SDK
+#   partition data), not a hard-coded API URL. The template builds URLs from it.
+if { grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
+      | grep -vE ':[0-9]+:\s*#';
+     (cd "$repo" && grep -rHnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' \
+        playbooks/cloudformation_preflight.yaml \
+        playbooks/cloudformation_targets.yaml \
+        playbooks/generate_ignition.yaml \
+        playbooks/roles/provision_aws \
+        playbooks/roles/generate_ignition \
+        --include='*.yml' --include='*.j2') \
+      | grep -vE 'playbooks/roles/generate_ignition/defaults/main\.yml:[0-9]+:  us-iso[bf]?-: \{partition: aws-iso'; } then
+  echo "literal partition or service suffix found (use \${AWS::Partition} / \${AWS::URLSuffix};"
+  echo "playbooks: data-by-design exceptions are allowlisted per line above)"
   rc=1
 fi
 
