@@ -41,6 +41,8 @@ echo "== install-test.sh *.apps existence check (offline)"
 "$here/apps-records-offline.sh" || rc=1
 echo "== install-test.sh --keep and SIGINT cleanup (offline, stubbed aws/oc/openshift-install)"
 "$here/keep-interrupt-offline.sh" || rc=1
+echo "== install-test.sh dry-run matrix: publish/cf_existing_* combinations (offline, guard stubs)"
+"$here/dryrun-matrix-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
 echo "== partition-neutral filters: comment lines and aws_iso_partitions allowlist (offline)"
