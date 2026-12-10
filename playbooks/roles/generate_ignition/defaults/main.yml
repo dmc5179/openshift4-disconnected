@@ -106,9 +106,13 @@ aws_iso_partitions:
   us-iso-: {partition: aws-iso, suffix: c2s.ic.gov, global_region: us-iso-east-1}
   us-isob-: {partition: aws-iso-b, suffix: sc2s.sgov.gov, global_region: us-isob-east-1}
   us-isof-: {partition: aws-iso-f, suffix: csp.hci.ic.gov, global_region: us-isof-south-1}
+# The aws_iso_partitions key for aws_region ('us-iso-', 'us-isob-', 'us-isof-'); outside the ISO partitions
+# it matches no key. The one place the prefix is derived: aws_iso_partition below and the install-config
+# serviceEndpoints both look it up, so they can't disagree about the partition.
+aws_iso_region_prefix: "{{ (aws_region | default('')) | regex_replace('^(us-iso[bf]?-).*$', '\\1') }}"
 # The ISO partition of aws_region ('aws-iso', 'aws-iso-b', 'aws-iso-f'), or '' outside the ISO partitions.
 aws_iso_partition: >-
-  {{ (aws_iso_partitions.get((aws_region | default('')) | regex_replace('^(us-iso[bf]?-).*$', '\1')) or {}).partition | default('') }}
+  {{ (aws_iso_partitions.get(aws_iso_region_prefix) or {}).partition | default('') }}
 
 # ISO partitions whose region CA the installer copies into cloud-provider-config ca-bundle.pem and the
 # bootstrap cloud-ca-cert.pem itself: IsSecretRegion() (installer release-4.22

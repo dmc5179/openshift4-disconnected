@@ -35,7 +35,7 @@ platform:
     (aws_service_endpoints_tagging) is needed by the tag-based hosted zone lookup and by
     openshift-install destroy; sts (aws_service_endpoints_sts) only with short-term credentials
     (ccoctl). Both services are regional in every ISO partition (AWS SDK partition data). #}
-{% set iso = aws_iso_partitions.get(aws_region | regex_replace('^(us-iso[bf]?-).*$', '\\1')) %}
+{% set iso = aws_iso_partitions.get(aws_iso_region_prefix) %}
 {% if aws_service_endpoints | length > 0 %}
 {% set endpoints = aws_service_endpoints %}
 {% elif iso %}
