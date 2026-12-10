@@ -36,6 +36,45 @@ security group. The switch is off by default and can only be set when the stacks
 groups attach at NLB creation, so turning it on later replaces both NLBs and changes their DNS names
 (the `api`/`api-int` records must follow).
 
+## Internal publish: reaching the API
+
+With Internal there is no public API record: no external NLB and no public zone record. The
+`api.<cluster>.<domain>` name exists only in the private zone and points at the internal NLB, so
+`oc` and `openshift-install` on a workstation outside the VPC need a path in. Four stages of
+`install-test.sh` talk to the API from the workstation: `bootstrap`, `install` (the CSR loop and
+`wait-for install-complete`), the `*.apps` lookup and `verify`.
+
+The recommended path is a throwaway SSH bastion (`tests/bastion.sh create`); it reads the VPC ID and
+the public subnets from the 01 stack:
+
+```bash
+bash tests/bastion.sh create --vpc-stack <01 stack name> --ssh-cidr <workstation-ip>/32 \
+  --name <prefix> --ami <ami-id>
+```
+
+`--ami` is required (any image with sshd) and `--ssh-cidr` must be a single host `/32`: the
+bastion's only ingress is tcp/22 from that one address, and it runs in the 01 stack's first public
+subnet. `create` prints two ready-to-paste lines (also from `bastion.sh info`):
+
+```bash
+# one terminal, left running:
+ssh -i <key-dir>/<prefix>-bastion -o StrictHostKeyChecking=accept-new -o ExitOnForwardFailure=yes \
+  -N -D 127.0.0.1:1080 ec2-user@<public-ip>
+# the shell that runs oc / openshift-install:
+HTTPS_PROXY=socks5://127.0.0.1:1080 NO_PROXY=.amazonaws.com,169.254.169.254,localhost,127.0.0.1
+```
+
+Go tools send the host name through the SOCKS proxy unresolved, so `api.<cluster>.<domain>` is
+resolved on the bastion, which sees the VPC resolver and the private zone. Python tools (the `aws`
+CLI, Ansible's boto3) don't speak SOCKS, hence the `NO_PROXY`: AWS endpoints, instance metadata and
+localhost stay direct. The alternative is sshuttle with `--dns`, routing the VPC CIDR through the
+bastion so the private zone resolves locally; it needs root on the workstation.
+
+Nothing secret goes on the bastion: no IAM instance profile, no AWS keys, no pull secret, no
+kubeconfig. It forwards TCP and nothing else. Teardown: run `tests/bastion.sh teardown` before
+deleting the 01 stack — the bastion's network interface blocks subnet deletion until it is gone. In
+ISO regions the same applies, using the region's own network instead of the internet.
+
 ## Order
 
 The infra ID is fixed (the same `InfrastructureName` in every stack and in Ansible
@@ -192,6 +231,9 @@ Instance profiles are parameters of 04–06 already (`aws_instance_profiles`, de
 `aws_instance_profiles` and skip `iam_roles.yaml`. On every run the preflight looks the three names up
 and warns about any that don't exist.
 
+`tests/install-test.sh` supports the same switch: with `cf_existing_security_groups` in the vars
+file it creates no 03 stack, requires the two group IDs, and teardown never deletes them.
+
 ## ISO region notes
 
 For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
@@ -210,3 +252,10 @@ For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
   keep the `aws` CLI current too (aws-cli 2.40.0 is known to have `aws-iso-f`). With a current SDK
   nothing else is needed for the global services: Route 53 (`route53.<suffix>`) and IAM
   (`iam.<global region>.<suffix>`, in ISO-F `us-isof-south-1`) resolve from the same data.
+- **Read-only check for someone with access.** We have no ISO region access, so anything that can
+  only be learned inside one is answered by `tests/iso-readonly-check.sh`, run by someone who has
+  access and with the output sent back (`--out <file>`; `--only c1,c3` runs a subset). It refuses
+  non-ISO regions, runs ten read-only checks (C1–C10: caller identity and SDK partition, endpoint
+  services, IAM trust-principal forms, private zones and NLB aliases, which Route 53 and IAM
+  endpoint names answer, the tagging API, CloudFront, private DNS suffixes, NLB security groups),
+  masks every account ID as `<acct>`, and never prints credentials or resource names.

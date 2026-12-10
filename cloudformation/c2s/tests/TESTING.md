@@ -143,7 +143,11 @@ passed, and offline test code.
 | 6 | L1 GovCloud (T8 `iam` is the important one there) | approve; check no `openshift4-*` roles exist | 45 min | under US$2 | same as 5 | same as 5, T8 ARNs show `aws-us-gov` |
 | 7 | L2 commercial, CloudFormation path, Internal then External (run book) | 1 day: mirror registry, approvals | 1 day of runs and checks | about US$10–30 per day of cluster time | OpenCode worker: turn the run notes into the results file and add any offline test a failure suggests (acceptance: `static.sh`); never the install itself | the T-rows marked L2 pass |
 | 8 | Retired 2026-12-09: tested the direct Ansible path (install_aws.yaml), which was removed; see git history. | — | — | — | — | — |
-| 9 | Optional, 2026-12-04 ISO session (P17): `aws-check.sh --region us-iso-east-1 --region-ca <pem> --ami <customer AMI>` | Dan's call; runs it in the ISO environment | read the summary | none | `maas-ask` triage of the summary (ISO hostnames are fine to send; no credentials) | `summary.txt` |
+| 9 | ISO read-only check (T53), run by someone with ISO access, output sent back | none (no ISO access; find someone who has) | read the returned output | none (read-only calls in the ISO account) | no (the run itself); `maas-ask` triage of the returned output | the C1–C10 output, account IDs masked |
+| 10 | Optional, when there is time: full install creating its own VPC — External, NLB security groups on (the T46 shape without `cf_existing_vpc`) | approve the spend | 2 h run and teardown | cluster time, one NAT gateway, NLBs | never the install; results file from the logs after the leak scan passes (OpenCode worker) | results file; teardown leaves nothing |
+| 11 | Optional: Internal install through `tests/bastion.sh` (T51), including `--keep` | approve the spend | 2–2.5 h | cluster time, NAT gateway, t3.micro bastion | same as 10 | the proxy proof lines pass; results file |
+| 12 | Optional: full install inside the disconnected simulator VPC (`cloudformation/disconnected_vpc/disconnected_vpc_plus.yaml`; needs `NatAmiId`/`HelperAmiId`/`RegistryAmiId`, RHEL 9 with RHUI) | approve; RHUI-enabled RHEL 9 AMIs | 3 h | cluster time; the VPC brings its own NAT, helper and registry | same as 10 | results file |
+| 13 | Optional: `cf_existing_security_groups` in a full install | approve | +30 min on top of step 10 | as step 10 | same as 10 | teardown keeps the caller's groups |
 
 ## L2 run book (commercial)
 
@@ -153,20 +157,20 @@ passed, and offline test code.
    `External` (`ExternalApiAllowedCidr` = the tester's address). Use a commercial RHCOS AMI.
 4. Record for each T-row: pass/fail, the command and its output, in `tests/results/<date>-<region>.md`.
 
-## ISO only (what stays unverified after L1 and L2)
+## ISO only (answered by the read-only check or a customer install, not by us)
 
-| Item | Why it can't be tested elsewhere | Related |
-|---|---|---|
-| `ec2.<URLSuffix>` principal with ISO suffixes | Only ISO partitions have those suffixes | B1 |
-| Endpoint service prefix and which endpoint services exist | Only listed in the ISO region; the preflight (T23) checks it before any stack is created | B2, B8 |
-| Which CA the region's S3 and API endpoints present (assumed: the region CA) | ISO-only PKI | B5, B5a |
-| Components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (ISO partitions the installer misses: `aws-iso-f` today) | ISO-F only today | R1 |
-| Customer-built RHCOS AMI | Red Hat publishes none for ISO | A6 |
-| Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | B6, B7 |
-| NLBs accept security groups (the templates don't use them) | Every ISO region accepts them (Dan, 2026-12-07); earlier notes said the opposite | P1 |
-| What "external" reaches (the partition's network) and its public DNS | Partition network | P5 |
-| ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | B9, C8 |
-| install-config `serviceEndpoints` hostnames answer (Route 53 and IAM global per partition) | Only ISO partitions have them; L0 checks them against the AWS SDK partition data only. The 2026-12-04 `us-iso-east-1` run covers `aws-iso` | P16 |
+| Item | Why it can't be tested elsewhere | Answered by | Related |
+|---|---|---|---|
+| `ec2.<URLSuffix>` principal with ISO suffixes | Only ISO partitions have those suffixes | C4 (usage counts); whether the assume works: customer install | B1 |
+| Endpoint service prefix and which endpoint services exist | Only listed in the ISO region; the preflight (T23) checks it before any stack is created | C3 | B2, B8 |
+| Which CA the region's S3 and API endpoints present (assumed: the region CA) | ISO-only PKI | customer install | B5, B5a |
+| Components trust the endpoints once R1 adds `ca-bundle.pem` and the bootstrap `cloud-ca-cert.pem` (ISO partitions the installer misses: `aws-iso-f` today) | ISO-F only today | customer install | R1 |
+| Customer-built RHCOS AMI | Red Hat publishes none for ISO | customer install | A6 |
+| Instance families, gp3, AZ count per region | Region-specific; the preflight (T22, T24) checks AZs and instance types, not gp3 | customer install | B6, B7 |
+| NLBs accept security groups (the templates don't use them) | Every ISO region accepts them (Dan, 2026-12-07); earlier notes said the opposite | C10 | P1 |
+| What "external" reaches (the partition's network) and its public DNS | Partition network | customer install | P5 |
+| ISO-F: ingress operator must not manage DNS | ISO-F SDK gap | customer install (the SDK gap itself: C2, C8) | B9, C8 |
+| install-config `serviceEndpoints` hostnames answer (Route 53 and IAM global per partition) | Only ISO partitions have them; L0 checks them against the AWS SDK partition data only | C6 | P16 |
 
 ## Results that would change ISO-side work
 
