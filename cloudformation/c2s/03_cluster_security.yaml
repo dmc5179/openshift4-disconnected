@@ -131,11 +131,10 @@ Resources:
       ToPort: 6443
       CidrIp: !Ref ExternalApiAllowedCidr
 
-  # Additive rules for the optional NLB security groups (02's NlbSecurityGroups=yes): the CloudFormation
-  # path only. With a security group attached to an NLB, the flow's source security group is the NLB's,
-  # so the master security group needs these SourceSecurityGroupId rules on top of the CidrIp rules above.
-  # They do not exist on the Ansible elb_network_lb path (no security-group option), and they are skipped
-  # by sg-parity.sh for that reason. ADDITIVE: the existing rules above and below are unchanged.
+  # Additive rules for the optional NLB security groups (02's NlbSecurityGroups=yes). With a
+  # security group attached to an NLB, the flow's source security group is the NLB's,
+  # so the master security group needs these SourceSecurityGroupId rules on top of the CidrIp rules
+  # above. ADDITIVE: the existing rules above and below are unchanged.
   MasterIngressIntNlbApi:
     Condition: HasIntLbSg
     Type: AWS::EC2::SecurityGroupIngress

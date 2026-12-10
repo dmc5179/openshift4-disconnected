@@ -14,9 +14,7 @@
 # aws_nlb_security_groups (optional, default false): when true, 02 gets NlbSecurityGroups=yes plus
 # VpcCidr (and ExternalApiAllowedCidr when Publish is external) and 03 gets InternalLbSecurityGroupId
 # / ExternalLbSecurityGroupId from the 02 stack outputs, so 03 stays pending until 02 exists. When
-# false, both files are byte-identical to the previous behavior. CloudFormation path only: the
-# install_aws.yaml path (community.aws.elb_network_lb) has no security-group option, and its
-# preflight fails when the variable is set.
+# false, both files are byte-identical to the previous behavior.
 #
 # A32: with cf_existing_vpc there is no 01 stack. VPC and subnets come from vpc_id, private_subnet_ids
 # and public_subnet_ids (checked by the preflight), and no 01 parameter file is written.
