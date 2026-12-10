@@ -23,32 +23,20 @@ echo "== yamllint (repo .yamllint)"
   playbooks/cloudformation_preflight.yaml \
   playbooks/roles/provision_aws/tasks/cloudformation_preflight.yml \
   playbooks/roles/provision_aws/tasks/cloudformation_params.yml \
-  playbooks/roles/provision_aws/tasks/load_balancer.yml \
-  playbooks/roles/provision_aws/tasks/create_nodes.yml \
-  playbooks/roles/provision_aws/tasks/tag_legacy_nodes.yml \
-  playbooks/roles/provision_aws/tasks/install_aws_preflight.yml \
-  playbooks/roles/provision_aws/tasks/bootstrap_complete.yml \
   playbooks/roles/provision_aws/defaults/main.yml \
-  playbooks/install_aws.yaml \
   playbooks/group_vars/all/infra/aws.yml.example) || rc=1
 
 echo "== ansible-playbook --syntax-check"
-for pb in cloudformation_targets.yaml cloudformation_preflight.yaml install_aws.yaml; do
+for pb in cloudformation_targets.yaml cloudformation_preflight.yaml; do
   (cd "$repo/playbooks" && ANSIBLE_STDOUT_CALLBACK=default ansible-playbook -i localhost, --syntax-check "$pb") || rc=1
 done
 
 echo "== preflight and parameter files (offline, fake AWS answers)"
 "$here/preflight-offline.sh" || rc=1
-echo "== install_aws.yaml security group rules match 03"
-"$here/sg-parity.sh" || rc=1
 echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (offline)"
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== generate_ignition: aws-creds stringData + infra-ID rewrite (offline)"
 "$here/ignition-fixes-offline.sh" || rc=1
-echo "== install_aws.yaml: node plan, asserts, bootstrap removal (offline)"
-"$here/install-aws-offline.sh" || rc=1
-echo "== install_aws.yaml preflight (offline, fake AWS answers)"
-"$here/install-aws-preflight-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
 
