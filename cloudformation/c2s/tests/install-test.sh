@@ -31,7 +31,7 @@
 #                   (record missing, or Unmanaged: ISO-F) (README "Order" step 9, apps.sh)
 #   verify          clusteroperators, node counts, target-group health
 #   teardown        destroy cluster, stacks in reverse, bucket, DNS, local ignition dir, leftover
-#                   check. Skipped with --keep; also run with --teardown-only. A --yes run reaches
+#                   check. Skipped with --keep (the run says so); also run with --teardown-only. A --yes run reaches
 #                   it through the EXIT/INT/TERM trap, also after a failed stage, unless --keep or
 #                   --stop-after ended the run. --teardown-only finds the zones by name and comment.
 #
@@ -602,9 +602,14 @@ stage_install() {
   # the cleanup trap. Its output goes to csrs.log through the same redaction.
   if $yes; then
     (
+      # kill_csr_loop and the cleanup trap signal this subshell only; without the handler a
+      # `sleep 30` in flight would outlive it (an orphan for up to 30 s). Kill the sleeper, exit.
+      trap 'kill "${sleep_pid:-}" 2>/dev/null; exit' TERM INT
       while :; do
         oc get csr -o name 2>/dev/null | xargs -r oc adm certificate approve >>"$log_dir/csrs.log" 2>&1
-        sleep 30
+        sleep 30 &
+        sleep_pid=$!
+        wait "$sleep_pid"
       done
     ) &
     csr_pid=$!
@@ -800,6 +805,10 @@ leftover_checks() {
 }
 
 # ---------------------------------------------------------------- trap: teardown on exit
+teardown_hint() { # the rerun that deletes what this run left: --yes (else a dry run), --iam if used
+  echo "  $0 --vars $vars_file --inventory $inventory --teardown-only --yes$($do_iam && echo " --iam")"
+}
+
 stopped_print() {
   echo
   echo "stopped after stage: ${stopped_at:-<none>}"
@@ -810,7 +819,7 @@ stopped_print() {
   $bucket_created && echo "  ignition bucket $bucket"
   [ -d "$ign_dir" ] && echo "  ignition dir $ign_dir (holds credentials)"
   echo "tear down with:"
-  echo "  $0 --vars $vars_file --inventory $inventory --teardown-only"
+  teardown_hint
 }
 
 # shellcheck disable=SC2329 # called by the EXIT/INT/TERM trap
@@ -821,7 +830,14 @@ cleanup() {
   if ! $yes; then exit "$rc"; fi
   if $teardown_done || $keep; then
     $keep && [ -n "$failed_at" ] && stopped_at="$failed_at (failed)"
-    $keep && [ -n "$stopped_at" ] && stopped_print
+    if $keep && [ -n "$stopped_at" ]; then
+      stopped_print
+    elif $keep; then
+      # A kept run leaves everything behind: say so (header "Skipped with --keep") and point at
+      # the --teardown-only rerun that cleans it up.
+      echo "teardown skipped (--keep): tear down later with:"
+      teardown_hint
+    fi
     echo "failures: $fails"
     exit "$fails"
   fi
