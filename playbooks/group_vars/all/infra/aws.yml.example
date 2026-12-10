@@ -47,6 +47,11 @@ region_ca: ''
 #  - {name: iam, url: 'https://iam.us-iso-east-1.c2s.ic.gov'}
 #  - {name: route53, url: 'https://route53.c2s.ic.gov'}
 
+# tagging (destroy, tag-based zone lookup) and sts (short-term credentials only) are added to the
+# built ISO endpoints; sts only with cf_create_sts_endpoint: true (01 CreateStsEndpoint=yes, ccoctl).
+#aws_service_endpoints_tagging: true
+#aws_service_endpoints_sts: false
+
 vpc_id: 'vpc-'
 subnet_id: 'subnet-'
 

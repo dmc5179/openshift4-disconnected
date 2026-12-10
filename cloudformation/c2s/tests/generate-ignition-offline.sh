@@ -2,7 +2,8 @@
 # Offline checks of playbooks/roles/generate_ignition for AWS. No AWS calls, no openshift-install.
 # - install-config.yaml.j2 (then the role's awk step that indents certificates): amiID from rhcos_ami_id;
 #   serviceEndpoints per ISO partition from aws_region (none for commercial and GovCloud; expected
-#   hostnames are the AWS SDK partition data, where iam and route53 are global per partition);
+#   hostnames are the AWS SDK partition data, where iam and route53 are global per partition; tagging
+#   on by default, sts off, per aws_service_endpoints_tagging / aws_service_endpoints_sts);
 #   additionalTrustBundle = region_ca + additional_cas (B5b).
 # - cluster-ingress-default-ingresscontroller.yaml.j2: dnsManagementPolicy, Unmanaged in ISO-F (C8).
 # - R1: which regions need the cloud CA workaround (ISO partitions IsSecretRegion() misses), then
@@ -52,8 +53,13 @@ render() { # render <region> [extra -e json] -> endpoints as "name=url ..." (or 
 check() { # check <description> <expected> <actual>
   if [ "$2" = "$3" ]; then echo "PASS $1"; else echo "FAIL $1"; echo "  expected: $2"; echo "  got:      $3"; fails=$((fails + 1)); fi
 }
-iso() { # iso <region> <suffix> <iam host region>
-  echo "ec2=https://ec2.$1.$2 s3=https://s3.$1.$2 elasticloadbalancing=https://elasticloadbalancing.$1.$2 iam=https://iam.$3.$2 route53=https://route53.$2"
+iso() { # iso <region> <suffix> <iam host region> [notagging|sts ...] -> expected endpoints.
+        # tagging is on by default (aws_service_endpoints_tagging), sts off (aws_service_endpoints_sts),
+        # appended after route53 in that order, as the template builds them.
+  local e="ec2=https://ec2.$1.$2 s3=https://s3.$1.$2 elasticloadbalancing=https://elasticloadbalancing.$1.$2 iam=https://iam.$3.$2 route53=https://route53.$2"
+  case " ${4:-} " in *" notagging "*) ;; *) e="$e tagging=https://tagging.$1.$2" ;; esac
+  case " ${4:-} " in *" sts "*) e="$e sts=https://sts.$1.$2" ;; esac
+  echo "$e"
 }
 subjects() { # subjects <pem file> -> CNs of every certificate, space separated
   openssl crl2pkcs7 -nocrl -certfile "$1" | openssl pkcs7 -print_certs -noout | sed -n 's/^subject=.*CN *= *//p' | tr '\n' ' ' | sed 's/ $//'
@@ -72,6 +78,15 @@ check "us-east-1: no serviceEndpoints" none "$(render us-east-1)"
 check "us-gov-west-1: no serviceEndpoints" none "$(render us-gov-west-1)"
 check "aws_service_endpoints overrides" "ec2=https://ec2.custom" \
   "$(render us-iso-east-1 '{"aws_service_endpoints":[{"name":"ec2","url":"https://ec2.custom"}]}')"
+check "us-iso-east-1 default: 6 endpoints (5 + tagging, no sts)" 6 \
+  "$(render us-iso-east-1 | tr ' ' '\n' | grep -c '=')"
+check "us-isof-south-1 + aws_service_endpoints_sts: 7 incl sts.us-isof-south-1.csp.hci.ic.gov" \
+  "$(iso us-isof-south-1 csp.hci.ic.gov us-isof-south-1 sts)" \
+  "$(render us-isof-south-1 '{"aws_service_endpoints_sts": true}')"
+check "us-isob-east-1 + aws_service_endpoints_tagging=false: no tagging" \
+  "$(iso us-isob-east-1 sc2s.sgov.gov us-isob-east-1 notagging)" \
+  "$(render us-isob-east-1 '{"aws_service_endpoints_tagging": false}')"
+check "us-east-2: no serviceEndpoints" none "$(render us-east-2)"
 
 echo "== additionalTrustBundle (B5b)"
 for n in Region Extra1 Extra2; do

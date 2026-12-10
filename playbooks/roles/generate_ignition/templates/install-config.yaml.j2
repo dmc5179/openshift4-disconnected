@@ -31,7 +31,10 @@ platform:
     region: '{{ aws_region }}'
     amiID: '{{ rhcos_ami_id }}'
 {# serviceEndpoints: aws_service_endpoints if set, else built for ISO partitions (generate_ignition
-    defaults, aws_iso_partitions). Names are the installer's: elasticloadbalancing, not elb. #}
+    defaults, aws_iso_partitions). Names are the installer's: elasticloadbalancing, not elb. tagging
+    (aws_service_endpoints_tagging) is needed by the tag-based hosted zone lookup and by
+    openshift-install destroy; sts (aws_service_endpoints_sts) only with short-term credentials
+    (ccoctl). Both services are regional in every ISO partition (AWS SDK partition data). #}
 {% set iso = aws_iso_partitions.get(aws_region | regex_replace('^(us-iso[bf]?-).*$', '\\1')) %}
 {% if aws_service_endpoints | length > 0 %}
 {% set endpoints = aws_service_endpoints %}
@@ -42,7 +45,10 @@ platform:
   {'name': 'elasticloadbalancing', 'url': 'https://elasticloadbalancing.' ~ aws_region ~ '.' ~ iso.suffix},
   {'name': 'iam', 'url': 'https://iam.' ~ iso.global_region ~ '.' ~ iso.suffix},
   {'name': 'route53', 'url': 'https://route53.' ~ iso.suffix},
-] %}
+] + ([{'name': 'tagging', 'url': 'https://tagging.' ~ aws_region ~ '.' ~ iso.suffix}]
+     if aws_service_endpoints_tagging | default(true) | bool else [])
+  + ([{'name': 'sts', 'url': 'https://sts.' ~ aws_region ~ '.' ~ iso.suffix}]
+     if aws_service_endpoints_sts | default(false) | bool else []) %}
 {% else %}
 {% set endpoints = [] %}
 {% endif %}

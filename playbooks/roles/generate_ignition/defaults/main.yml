@@ -92,6 +92,14 @@ rhcos_ami_id: ''
 # AWS install-config serviceEndpoints. Empty: built from aws_region with aws_iso_partitions (none for
 # commercial or GovCloud, where the SDK's own endpoints are right). Set a list of {name, url} to override.
 aws_service_endpoints: []
+# Endpoints added to the list built above, per ISO partition (no effect for aws_service_endpoints or
+# outside the ISO partitions). Both services are regional in every ISO partition (AWS SDK partition
+# data: aws-iso, aws-iso-b and aws-iso-f each list sts and tagging for all their regions).
+# tagging: used by the tag-based hosted zone lookup and by openshift-install destroy.
+aws_service_endpoints_tagging: true
+# sts: only needed with short-term credentials (ccoctl). Set it together with cf_create_sts_endpoint
+# (provision_aws defaults; 01_vpc.yaml CreateStsEndpoint=yes) when using ccoctl.
+aws_service_endpoints_sts: false
 # ISO partitions by region prefix (the AWS SDK's regionRegex), from the SDK partition data. IAM is one
 # global endpoint per partition, hosted in global_region; Route 53 is global with no region in the name.
 aws_iso_partitions:
