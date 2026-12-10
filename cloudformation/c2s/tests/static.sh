@@ -41,24 +41,47 @@ echo "== install-test.sh *.apps existence check (offline)"
 "$here/apps-records-offline.sh" || rc=1
 echo "== aws-check.sh env file parser (offline, fake values)"
 "$here/aws-check-env-offline.sh" || rc=1
+echo "== partition-neutral filters: comment lines and aws_iso_partitions allowlist (offline)"
+"$here/partition-check-offline.sh" || rc=1
 
 echo "== partition-neutral strings (no literal partitions or suffixes in live lines)"
 # Scanned: the c2s templates plus the playbooks the CloudFormation path uses. A literal arn:aws: or
-# partition suffix there would hard-code one partition. Allowed hits are listed exactly (file plus
-# line shape), each with a reason:
-# - playbooks/roles/generate_ignition/defaults/main.yml, the aws_iso_partitions map entries: that map
-#   is the partition data itself (region prefix -> partition, suffix, global region, from the AWS SDK
-#   partition data), not a hard-coded API URL. The template builds URLs from it.
-if { grep -HnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' "$c2s"/*.yaml \
-      | grep -vE ':[0-9]+:\s*#';
-     (cd "$repo" && grep -rHnE 'arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov' \
+# partition suffix there would hard-code one partition. The filters are functions so
+# partition-check-offline.sh runs this exact code.
+
+# The literal partitions and service suffixes that must not appear on a live line.
+PARTITION_RE='arn:aws(-[a-z-]+)?:|amazonaws\.com|c2s\.ic\.gov|sc2s\.sgov\.gov|csp\.hci\.ic\.gov'
+
+# Comment-only lines are ignored: after the grep "file:line:" prefix, optional whitespace then
+# '#'. A comment may mention amazonaws.com in prose; that is not a hard-coded partition. A code
+# line with a trailing comment is not a comment line and still fails, because '#' is only ignored
+# when it starts the content.
+partition_comment_filter() {
+  grep -vE ':[0-9]+:[[:space:]]*#'
+}
+
+# Allowed hits are listed exactly (file plus line shape), each with a reason: the
+# aws_iso_partitions map entries in generate_ignition defaults are the partition data itself
+# (region prefix -> partition, suffix, global region, from the AWS SDK partition data), not a
+# hard-coded API URL. The template builds URLs from the map.
+partition_allowlist_filter() {
+  grep -vE 'playbooks/roles/generate_ignition/defaults/main\.yml:[0-9]+:  us-iso[bf]?-: \{partition: aws-iso'
+}
+
+partition_hits() {
+  { grep -HnE "$PARTITION_RE" "$c2s"/*.yaml | partition_comment_filter
+    (cd "$repo" && grep -rHnE "$PARTITION_RE" \
         playbooks/cloudformation_preflight.yaml \
         playbooks/cloudformation_targets.yaml \
         playbooks/generate_ignition.yaml \
         playbooks/roles/provision_aws \
         playbooks/roles/generate_ignition \
         --include='*.yml' --include='*.j2') \
-      | grep -vE 'playbooks/roles/generate_ignition/defaults/main\.yml:[0-9]+:  us-iso[bf]?-: \{partition: aws-iso'; } then
+      | partition_comment_filter | partition_allowlist_filter
+  }
+}
+
+if partition_hits; then
   echo "literal partition or service suffix found (use \${AWS::Partition} / \${AWS::URLSuffix};"
   echo "playbooks: data-by-design exceptions are allowlisted per line above)"
   rc=1
