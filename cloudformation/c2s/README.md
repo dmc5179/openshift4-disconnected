@@ -202,3 +202,11 @@ For `us-iso-*`, `us-isob-*` and `us-isof-*` (and mostly true in GovCloud):
   Keep `aws_ssl_enabled: true`: it sets `validate_certs` on the AWS modules, and when it is false
   the preflight's `aws` CLI calls add `--no-verify-ssl` instead, which works but trusts any
   certificate.
+- **An AWS SDK that knows the partition.** boto3/botocore and the `aws` CLI v2 (which bundles its
+  own botocore) take the endpoints from the SDK's partition data. An SDK older than a partition
+  doesn't reject its regions: `us-isof-south-1` still matches the commercial partition's pattern,
+  so every call goes to `amazonaws.com` and fails with a connection or TLS error. The preflight
+  checks that boto3 on the helper host puts `aws_region` in the right partition and stops if not;
+  keep the `aws` CLI current too (aws-cli 2.40.0 is known to have `aws-iso-f`). With a current SDK
+  nothing else is needed for the global services: Route 53 (`route53.<suffix>`) and IAM
+  (`iam.<global region>.<suffix>`, in ISO-F `us-isof-south-1`) resolve from the same data.

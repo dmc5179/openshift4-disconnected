@@ -40,6 +40,39 @@
       require two compute machines during installation); rhcos_ami_id, the RHCOS AMI you built or
       copied into this region (ami- followed by 8 or 17 hex digits).
 
+# The AWS modules (boto3/botocore) pick the endpoints from the SDK's partition data. An SDK older than a
+# partition doesn't fail on its regions: us-isof-south-1 still matches the commercial partition's region
+# pattern, so every call goes to the commercial endpoints and fails with an opaque connection or TLS error.
+# Check, before the first AWS call, that the SDK on this host puts aws_region in the partition its prefix
+# names. No AWS call; a library lookup, hence Python. cf_sdk_python overrides the interpreter (tests).
+- name: Look up the AWS SDK's partition for the region
+  ansible.builtin.command:
+    argv:
+      - "{{ cf_sdk_python | default(ansible_python_interpreter | default(ansible_playbook_python)) }}"
+      - -c
+      - "import sys, botocore.session; print(botocore.session.get_session().get_partition_for_region(sys.argv[1]))"
+      - "{{ aws_region }}"
+  register: cf_sdk_partition
+  changed_when: false
+  failed_when: false
+  when: aws_region is match('^us-iso')
+
+- name: Fail when the AWS SDK doesn't know the region's partition
+  ansible.builtin.fail:
+    msg: >-
+      The AWS SDK (botocore) on this host puts {{ aws_region }} in partition
+      '{{ cf_sdk_partition.stdout | default('') | trim }}', not {{ cf_sdk_expected_partition }}: it is older
+      than that partition and would send every call to the wrong endpoints. Update boto3/botocore
+      (playbooks/requirements.txt) and the aws CLI v2 on this host.
+      {{ (cf_sdk_partition.stderr | default('') | trim | split('\n') | last) if cf_sdk_partition.rc | default(0) != 0 else '' }}
+  vars:
+    cf_sdk_expected_partition: >-
+      {{ 'aws-iso-f' if aws_region is match('^us-isof-') else ('aws-iso-b' if aws_region is match('^us-isob-')
+      else 'aws-iso') }}
+  when:
+    - aws_region is match('^us-iso')
+    - cf_sdk_partition.stdout | default('') | trim != cf_sdk_expected_partition
+
 # aws_nlb_security_groups: 03 adds the master rules that admit traffic from the NLB security groups. With
 # cf_existing_security_groups there is no 03 stack, so nothing would add them.
 - name: Fail when NLB security groups are combined with existing security groups

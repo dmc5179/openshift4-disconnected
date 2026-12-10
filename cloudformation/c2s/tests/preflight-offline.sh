@@ -127,6 +127,18 @@ run "upper-case infrastructure_id fails" fail "$(base "$(azs a b c)" "$(offers "
 run "NLB security groups with existing security groups fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"aws_nlb_security_groups":true,"cf_existing_security_groups":true')" "Fail when NLB security groups are combined with existing security groups"
 run "rhcos_ami_id missing fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":""')" "Check the cluster variables"
 run "rhcos_ami_id not an AMI ID fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"rhcos_ami_id":"rhcos-4.22"')" "Check the cluster variables"
+# The AWS SDK partition check (C7 F7): an SDK older than ISO-F puts us-isof-south-1 in the commercial
+# partition. A fake interpreter that answers "aws" stands in for it; the host's real botocore must pass.
+printf '#!/bin/sh\necho aws\n' > "$work/old-sdk-python"; chmod +x "$work/old-sdk-python"
+run "SDK without the ISO-F partition fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
+  "\"aws_region\":\"us-isof-south-1\",\"cf_sdk_python\":\"$work/old-sdk-python\"")" "Fail when the AWS SDK doesn't know the region's partition"
+check "error names the expected partition" yes "$(grep -q 'not aws-iso-f' <<<"$last_out" && echo yes || echo no)"
+out=$(ansible-playbook -i localhost, -c local "$work/play.yml" --skip-tags aws_api \
+  -e "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" '"aws_region":"us-isof-south-1"')" 2>&1)
+check "host SDK knows aws-iso-f (the SDK check passes)" yes \
+  "$(grep -A2 "TASK \[provision_aws : Fail when the AWS SDK doesn't know the region's partition\]" <<<"$out" | grep -q 'skipping' && echo yes || echo no)"
+check "commercial region skips the SDK lookup" yes \
+  "$(run_out=$(ansible-playbook -i localhost, -c local "$work/play.yml" --skip-tags aws_api -e "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks")" 2>&1); grep -A2 "TASK \[provision_aws : Look up the AWS SDK's partition for the region\]" <<<"$run_out" | grep -q 'skipping' && echo yes || echo no)"
 run "AMI unknown in the region fails" fail "$(base "$(azs a b c)" "$(offers "$(all_offers a b c)")" "$stacks" \
   '"cf_ami_info":{"failed":true,"msg":"InvalidAMIID.NotFound"}')" "Fail when the RHCOS AMI isn't usable in this region"
 check "error says AMIs are per region" yes "$(grep -q 'AMIs are per region' <<<"$last_out" && echo yes || echo no)"
