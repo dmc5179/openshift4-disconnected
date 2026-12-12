@@ -43,6 +43,11 @@ if rg -n '^[[:space:]]+(dest|path):[[:space:]].*(\.kube|\{\{[[:space:]]*kubeconf
   echo "FAIL: generate_ignition task writes .kube or kubeconfig" >&2
   rc=1
 fi
+echo "== every role defaults kubeconfig to the installer's auth/kubeconfig"
+if rg -n '^kubeconfig:' "$repo/playbooks/roles" --glob '**/defaults/*.yml' | rg -v 'kubeconfig: "\{\{ ignition_configs \}\}/auth/kubeconfig"$'; then
+  echo "FAIL: a role's kubeconfig default is not {{ ignition_configs }}/auth/kubeconfig" >&2
+  rc=1
+fi
 echo "== install-test.sh *.apps existence check (offline)"
 "$here/apps-records-offline.sh" || rc=1
 echo "== install-test.sh --keep and SIGINT cleanup (offline, stubbed aws/oc/openshift-install)"

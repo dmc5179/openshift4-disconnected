@@ -1,7 +1,8 @@
 ---
 # defaults file for vsphere_csi_driver
 
-kubeconfig: "{{ ansible_env.HOME }}/.kube/config"
+# The installer's kubeconfig (same default as generate_ignition); set kubeconfig to use another file.
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"
 
 ocp_base_domain: 'example.com'
 ocp_cluster_name: 'caas'

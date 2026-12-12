@@ -7,7 +7,8 @@ ocp_cluster_name: 'icsa'
 ocp_base_domain: 'iad.redhat.com'
 
 
-kubeconfig: '/home/danclark/icsa-kubeconfig'
+# The installer's kubeconfig (same default as generate_ignition); set kubeconfig to use another file.
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"
 kube_ssl_enabled: false
 
 local_storage_nodes: {}

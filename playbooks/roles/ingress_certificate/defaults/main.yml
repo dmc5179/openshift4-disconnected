@@ -6,5 +6,6 @@ ingress_cert: 'ingress_cert.pem'
 full_chain: 'full_chain.pem'
 ingress_key: 'ingress_cert_key.pem'
 
-kubeconfig: "{{ ansible_env.HOME }}/.kube/config"
+# The installer's kubeconfig (same default as generate_ignition); set kubeconfig to use another file.
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"
 kube_ssl_enabled: false

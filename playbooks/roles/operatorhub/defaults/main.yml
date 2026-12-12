@@ -28,4 +28,5 @@ pull_secret: "{{ mirror_base }}/pull-secret.txt"
 
 air_gapped: true
 
-kubeconfig: "{{ ansible_env.HOME }}/.kube/config"
+# The installer's kubeconfig (same default as generate_ignition); set kubeconfig to use another file.
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"

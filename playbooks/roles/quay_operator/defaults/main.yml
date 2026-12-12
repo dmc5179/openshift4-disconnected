@@ -7,9 +7,9 @@ quay_version: '3.3'
 clair_enabled: false
 
 quay_admin_email: 'danclark@redhat.com'
-quay_admin_password:  'CHANGEME'
-quay_admin_username:  'quayadmin'
-quay_config_password:  'CHANGEME'
+quay_admin_password: 'CHANGEME'
+quay_admin_username: 'quayadmin'
+quay_config_password: 'CHANGEME'
 quay_db_name: 'quay'
 quay_db_password: 'CHANGEME'
 quay_db_root_password: 'CHANGEME'
@@ -20,7 +20,8 @@ ocp_cluster_name: 'caas'
 ocp_base_domain: 'example.com'
 
 
-kubeconfig: '/home/danclark/icsa-kubeconfig'
+# The installer's kubeconfig (same default as generate_ignition); set kubeconfig to use another file.
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"
 kube_ssl_enabled: false
 
 # Pull secret (dict, as in a dockerconfigjson "auths" map) used to pull Quay
