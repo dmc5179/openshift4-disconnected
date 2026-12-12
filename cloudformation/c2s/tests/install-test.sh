@@ -720,7 +720,7 @@ stage_install() {
 stage_verify() {
   run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get clusteroperators
   run env KUBECONFIG="$ign_dir/auth/kubeconfig" oc get nodes
-  run aws elbv2 describe-target-health --target-group-arn "<02-output-arn>" \
+  $yes || dry aws elbv2 describe-target-health --target-group-arn "<02-output-arn>" \
     --query 'TargetHealthDescriptions[].TargetHealth.State'
   $yes || return 0
   local bad m_ready w_ready k arn unhealthy

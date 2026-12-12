@@ -151,6 +151,8 @@ passed, and offline test code.
 | 12 | Optional: full install inside the disconnected simulator VPC (`cloudformation/disconnected_vpc/disconnected_vpc_plus.yaml`; needs `NatAmiId`/`HelperAmiId`/`RegistryAmiId`, RHEL 9 with RHUI) | approve; RHUI-enabled RHEL 9 AMIs | 3 h | cluster time; the VPC brings its own NAT, helper and registry | same as 10 | results file |
 | 13 | Optional: `cf_existing_security_groups` in a full install | approve | +30 min on top of step 10 | as step 10 | same as 10 | teardown keeps the caller's groups |
 
+Step 10 result, 2026-12-12, commercial `us-east-2`, OCP 4.22.18 (attempt 3; Codex ran it, Claude verified): `install-test.sh --yes --iam` in three groups (`--stop-after dns`, `--from ignition --stop-after bootstrap`, `--from install`), External, NLB security groups on, own VPC stack. Every stage passed (bootstrap 17m28s, install 14m12s); 34 cluster operators Available, none Degraded or Progressing; 3/3 control-plane and 2/2 worker nodes Ready; all three target groups healthy; C6 printed "kept: *.apps" in both zones (the ingress operator manages them). Teardown passed and an independent check found only the sandbox stack, no VPC, EIP, instance, load balancer, volume, zone, bucket or role, and an empty `mirror_base`. Attempt 1 found the `~/.kube` write (T55); attempt 2 found the lost zone IDs on `--from install` and the leftover install-config and SSH key (T56); attempt 3 found the verify stage calling AWS with the placeholder ARN in live runs (fixed: dry runs only).
+
 ## L2 run book (commercial)
 
 1. L0 and the L1 scenarios pass in the target region.
