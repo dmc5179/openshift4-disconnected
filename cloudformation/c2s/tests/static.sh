@@ -37,6 +37,12 @@ echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (o
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== generate_ignition: aws-creds stringData + infra-ID rewrite (offline)"
 "$here/ignition-fixes-offline.sh" || rc=1
+echo "== generate_ignition never writes ~/.kube"
+if rg -n '^[[:space:]]+(dest|path):[[:space:]].*(\.kube|\{\{[[:space:]]*kubeconfig([[:space:]|}]))' \
+  "$repo/playbooks/roles/generate_ignition/tasks" --glob '*.yml' --glob '*.yaml'; then
+  echo "FAIL: generate_ignition task writes .kube or kubeconfig" >&2
+  rc=1
+fi
 echo "== install-test.sh *.apps existence check (offline)"
 "$here/apps-records-offline.sh" || rc=1
 echo "== install-test.sh --keep and SIGINT cleanup (offline, stubbed aws/oc/openshift-install)"

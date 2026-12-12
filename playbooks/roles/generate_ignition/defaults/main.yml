@@ -4,7 +4,8 @@
 openshift_install: 'openshift-install'
 openshift_client: 'oc'
 kubectl: 'kubectl'
-kubeconfig: "{{ ansible_env.HOME }}/.kube/config"
+# The installer writes this file; the playbooks never copy it to ~/.kube (export KUBECONFIG to use it).
+kubeconfig: "{{ ignition_configs }}/auth/kubeconfig"
 
 mirror_base: '/opt/openshift'
 ignition_configs: '{{ mirror_base }}/cluster'

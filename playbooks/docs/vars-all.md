@@ -17,7 +17,7 @@ Copy the file 'playbooks/group_vars/all/infra/all.yml.example' to 'playbooks/gro
 | ocp_ver                                      | '4.5.4'                                             | OpenShift Version Number                                                         |
 | arch                                         | 'x86_64'                                            | OpenShift Architecture                                                           |
 | kube_ssl_enabled                             | false                                               | Enable SSL for kubernetes ansible tasks                                          |
-| kubeconfig                                   | "{{ ansible_env.HOME }}/.kube/config"               | Location of kubeconfig when cluster is built                                     |
+| kubeconfig                                   | "{{ ignition_configs }}/auth/kubeconfig"             | The installer's kubeconfig; the playbooks read it and never copy it to ~/.kube   |
 | master_count                                 | 3                                                   | Number of master nodes                                                           |
 | worker_count                                 | 3                                                   | Number of worker nodes                                                           |
 | fips_enabled                                 | false                                               | Enable FIPS                                                                      |

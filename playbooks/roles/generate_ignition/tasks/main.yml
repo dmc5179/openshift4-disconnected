@@ -622,20 +622,4 @@
 #    - '{{ openshift_bootstrap }}'
 #    - '{{ openshift_masters }}'
 #    - '{{ openshift_workers }}'
-
-- name: Create kube config location
-  file:
-    path: "{{ kubeconfig | dirname }}"
-    state: directory
-    mode: '0755'
-
-- name: Remove existing kube config
-  file:
-    path: "{{ kubeconfig }}"
-    state: absent
-
-- name: Set kube config
-  copy:
-    src: "{{ ignition_configs }}/auth/kubeconfig"
-    dest: "{{ kubeconfig }}"
-    remote_src: true
+# End of role tasks.

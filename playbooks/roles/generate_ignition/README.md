@@ -15,7 +15,6 @@
 | openshift_install                             | openshift-install                                   | Path to the openshift-install binary |
 | openshift_client                              | oc                                                  | Path to the oc command  |
 | kubectl                                       | kubectl                                             | Path to the kubectl command  |
-| kubeauth                                      | ~/.kube/auth                                        | Path where the kube auth will be copied to  |
 | mirror_base                                   | /opt/openshift                                      | Path to the base mirror directory |
 | ignition_configs                              | {{ mirror_base }}/cluster                           | Subpath of the mirror directory where the manifests and ignition files will be  |
 | pull_secret                                   | {{ mirror_base }}/pull-secret.txt                  | Pull secret to add to the cluster. Should include auth for pulling from disconnected registry  |
