@@ -112,6 +112,7 @@ master_count=$(vget master_count 3)
 cf_params_dir=$(vget cf_params_dir)
 cf_bootstrap_ignition_location=$(vget cf_bootstrap_ignition_location)
 mirror_base=$(vget mirror_base)
+ssh_key_file=$(vget ssh_key_file)
 aws_private_zone_id=$(vget aws_private_zone_id)
 aws_public_zone_id=$(vget aws_public_zone_id)
 openshift_install=$(vget openshift_install openshift-install)
@@ -296,6 +297,9 @@ dry() { # print what would run without calling anything
 redact_stream() { # filter credentials out of command output before it reaches a log or the screen
   sed -E \
     -e '/[Pp]assword/d' \
+    -e ':account' \
+    -e 's/(^|[^[:digit:]])[[:digit:]]{12}([^[:digit:]]|$)/\1<acct>\2/' \
+    -e 't account' \
     -e 's/(pullSecret|[Aa]uths|aws_secret_access_key|aws_access_key_id|AWS_SECRET_ACCESS_KEY|AWS_ACCESS_KEY_ID|AWS_SESSION_TOKEN|secretAccessKey|sessionToken|session_token)([[:space:]]*["'"'"']?[:=]["'"'"']?[[:space:]]*).*/\1\2<REDACTED>/' \
     -e 's/(A[K]IA|A[S]IA|A[S]UC|A[B]CA)[0-9A-Z]{12,}/<REDACTED-AWS-KEY>/g'
 }
@@ -454,6 +458,59 @@ kill_csr_loop() {
   fi
 }
 
+find_zones() { # find_zones [required]: restore IDs for resumed stages and teardown-only runs
+  local required=${1:-false} found
+  if [ -z "$priv_zone" ]; then
+    if [ -n "$aws_private_zone_id" ]; then
+      priv_zone=${aws_private_zone_id#/hostedzone/}
+    elif ! $yes; then
+      priv_zone="<private-zone-id>"
+      dry aws route53 list-hosted-zones-by-name --dns-name "$dom." \
+        --query "HostedZones[?Name=='$dom.' && Config.PrivateZone && Config.Comment=='c2s-install-test $infrastructure_id'].Id | [0]" \
+        --output text
+    else
+      found=$(aws route53 list-hosted-zones-by-name --dns-name "$dom." \
+        --query "HostedZones[?Name=='$dom.' && Config.PrivateZone && Config.Comment=='c2s-install-test $infrastructure_id'].Id | [0]" \
+        --output text 2>/dev/null) || found=""
+      priv_zone=${found#/hostedzone/}
+      [ "$priv_zone" = None ] && priv_zone=""
+      [ -n "$priv_zone" ] && zone_created=true
+    fi
+  fi
+  if [ "$publish" = external ] && [ -z "$pub_zone" ]; then
+    if [ -n "$aws_public_zone_id" ]; then
+      pub_zone=${aws_public_zone_id#/hostedzone/}
+    elif ! $yes; then
+      pub_zone="<public-zone-id>"
+      dry aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
+        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
+        --output text
+    else
+      found=$(aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
+        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
+        --output text 2>/dev/null) || found=""
+      pub_zone=${found#/hostedzone/}
+      [ "$pub_zone" = None ] && pub_zone=""
+    fi
+  fi
+  if $required && [ -z "$priv_zone" ]; then
+    echo "FAIL private hosted zone for $dom was not found; run the dns stage or set aws_private_zone_id" >&2
+    return 1
+  fi
+  if $required && [ "$publish" = external ] && [ -z "$pub_zone" ]; then
+    echo "FAIL public hosted zone for $ocp_base_domain was not found; set aws_public_zone_id" >&2
+    return 1
+  fi
+}
+
+ssh_key_is_in_mirror() { # only generated keys under mirror_base belong to this teardown
+  local mirror_path key_path
+  [ -n "$ssh_key_file" ] || return 1
+  mirror_path=$(realpath -m -- "$mirror_base") || return 1
+  key_path=$(realpath -m -- "$ssh_key_file") || return 1
+  case $key_path in "$mirror_path"/*) return 0 ;; *) return 1 ;; esac
+}
+
 # ---------------------------------------------------------------- stages
 stage_iam() {
   cfn_create_iam || return 1
@@ -550,19 +607,8 @@ stage_dns() {
   # External: api in the public zone (aws_public_zone_id, or the zone serving ocp_base_domain)
   # to the external NLB.
   if [ "$publish" = external ]; then
-    if [ -n "$aws_public_zone_id" ]; then
-      pub_zone=${aws_public_zone_id#/hostedzone/}
-      echo "public zone: $pub_zone (aws_public_zone_id)"
-    elif $yes; then
-      pub_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
-        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
-        --output text | sed 's|/hostedzone/||') || return 1
-    else
-      pub_zone="<public-zone-id>"
-      dry aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
-        --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
-        --output text
-    fi
+    find_zones true || return 1
+    [ -n "$aws_public_zone_id" ] && echo "public zone: $pub_zone (aws_public_zone_id)"
     ext_dns=$(out "$infrastructure_id-infra" ExternalApiLoadBalancerDnsName)
     ext_zid=$(out "$infrastructure_id-infra" ExternalApiLoadBalancerHostedZoneId)
     alias_record "$pub_zone" "api.$dom" "$ext_zid" "$ext_dns" || return 1
@@ -616,10 +662,7 @@ stage_bootstrap() {
 }
 
 stage_install() {
-  if ! $yes; then
-    priv_zone=${priv_zone:-"<private-zone-id>"}
-    pub_zone=${pub_zone:-"<public-zone-id>"}
-  fi
+  find_zones true || return 1
   # Approve pending CSRs every 30 s in the background until install-complete; killed below and in
   # the cleanup trap. Its output goes to csrs.log through the same redaction.
   if $yes; then
@@ -706,7 +749,6 @@ stage_verify() {
 }
 
 stage_teardown() {
-  local zid
   teardown_done=true
   # 1. The cluster's own resources (instances, load balancer registrations, ...).
   if $yes && [ ! -f "$ign_dir/metadata.json" ]; then
@@ -747,35 +789,8 @@ stage_teardown() {
   # 4. DNS. A --teardown-only run has no zone IDs from the earlier run, so find them: the private
   #    zone this script creates carries the comment "c2s-install-test <infra>". Records first
   #    (Route 53 refuses to delete a zone that still has them), then the zone if this script made it.
-  if $yes; then
-    if [ -z "$priv_zone" ]; then
-      if [ -n "$aws_private_zone_id" ]; then
-        priv_zone=${aws_private_zone_id#/hostedzone/}
-      else
-        priv_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$dom." \
-          --query "HostedZones[?Name=='$dom.' && Config.PrivateZone && Config.Comment=='c2s-install-test $infrastructure_id'].Id | [0]" \
-          --output text 2>/dev/null | sed 's|/hostedzone/||')
-        [ "$priv_zone" = None ] && priv_zone=""
-        [ -n "$priv_zone" ] && zone_created=true
-      fi
-    fi
-    if [ "$publish" = external ] && [ -z "$pub_zone" ]; then
-      if [ -n "$aws_public_zone_id" ]; then
-        pub_zone=${aws_public_zone_id#/hostedzone/}
-      else
-        pub_zone=$(aws route53 list-hosted-zones-by-name --dns-name "$ocp_base_domain." \
-          --query "HostedZones[?Config.PrivateZone==\`false\` && Name=='$ocp_base_domain.'].Id | [0]" \
-          --output text 2>/dev/null | sed 's|/hostedzone/||')
-        [ "$pub_zone" = None ] && pub_zone=""
-      fi
-    fi
-  else
-    zid=${aws_private_zone_id#/hostedzone/}
-    priv_zone=${priv_zone:-${zid:-"<private-zone-id>"}}
-    zid=${aws_public_zone_id#/hostedzone/}
-    pub_zone=${pub_zone:-${zid:-"<public-zone-id>"}}
-    [ -z "$aws_private_zone_id" ] && zone_created=true
-  fi
+  find_zones false
+  ! $yes && [ -z "$aws_private_zone_id" ] && zone_created=true
   if [ -n "$priv_zone" ]; then
     purge_records "$priv_zone" "$([ -z "$aws_private_zone_id" ] && echo yes || echo no)"
     if $zone_created; then
@@ -789,15 +804,30 @@ stage_teardown() {
   if [ "$publish" = external ] && [ -n "$pub_zone" ]; then
     purge_records "$pub_zone" "$([ -z "$aws_public_zone_id" ] && echo yes || echo no)"
   fi
-  # 5. The local ignition dir holds the kubeconfig and the kubeadmin password.
+  # 5. Remove every local secret generated for this cluster. A caller's SSH key outside
+  #    mirror_base is never ours to delete.
   run rm -rf -- "$ign_dir"
+  run rm -f -- "$mirror_base/$ocp_cluster_name-install-config.yaml"
+  if ssh_key_is_in_mirror; then
+    run rm -f -- "$ssh_key_file" "$ssh_key_file.pub"
+  elif [ -n "$ssh_key_file" ]; then
+    echo "kept: SSH key outside mirror_base: $ssh_key_file"
+  fi
   # 6. Leftover check scoped to this infra ID (left.sh).
   leftover_checks
 }
 
 leftover_checks() {
   $yes || return 0
-  local n
+  local n present
+  present=$([ -e "$mirror_base/$ocp_cluster_name-install-config.yaml" ] || \
+    [ -L "$mirror_base/$ocp_cluster_name-install-config.yaml" ] && echo yes || echo no)
+  check "no leftover saved install-config for $ocp_cluster_name" no "$present"
+  if ssh_key_is_in_mirror; then
+    present=$({ [ -e "$ssh_key_file" ] || [ -L "$ssh_key_file" ] || \
+      [ -e "$ssh_key_file.pub" ] || [ -L "$ssh_key_file.pub" ]; } && echo yes || echo no)
+    check "no leftover cluster SSH key pair under mirror_base" no "$present"
+  fi
   n=$(aws cloudformation list-stacks --stack-status-filter CREATE_COMPLETE UPDATE_COMPLETE \
       DELETE_FAILED ROLLBACK_COMPLETE \
       --query "length(StackSummaries[?starts_with(StackName, \`$infrastructure_id\`)])" \
