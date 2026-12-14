@@ -20,7 +20,8 @@ Egress hardening, from an adversarial review of the Squid rules (2026-12-13):
   a test needs that.
 - The VPC has no IPv6. If IPv6 is ever added, none of these controls apply to it.
 - To spot spoofing attempts, compare the SNI and server-address columns in
-  `/var/log/squid/access.log` on the NAT host (`%ssl::>sni` and `%<a` in the log format).
+  `/var/log/squid/access.log` on the NAT host. Each line has the URL (the original destination IP
+  for TLS), the client SNI, the action (`splice` or `terminate`) and the server address.
 
 By default the stack also creates a public helper/bastion and an OpenShift Mirror Registry (OMR)
 host in a dedicated private mirror subnet. Only that subnet receives Squid access to RHEL RHUI and

@@ -110,6 +110,11 @@ for who in mirror cluster; do
   expect_blocked "$who: SNI spoof (ec2 name, example.com IP)" \
     --resolve "ec2.$region.amazonaws.com:443:$foreign" "https://ec2.$region.amazonaws.com/"
   expect_blocked "$who: Host spoof (ec2 Host, example.com IP)" -H 'Host: ec2.amazonaws.com' "http://$foreign/"
+  # The access log must show the client SNI and Squid's action (README: spotting spoofing).
+  grep -q " ec2.$region.amazonaws.com splice " /var/log/squid/access.log \
+    && pass "$who: access.log shows SNI + splice for ec2" || fail "$who: access.log lacks SNI/splice for ec2"
+  grep -q " quay.io terminate " /var/log/squid/access.log \
+    && pass "$who: access.log shows SNI + terminate for quay.io" || fail "$who: access.log lacks SNI/terminate for quay.io"
   stop_squid
 done
 echo "failures: $failures"

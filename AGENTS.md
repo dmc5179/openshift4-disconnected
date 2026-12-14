@@ -129,7 +129,9 @@ endpoints OpenShift needs (no Red Hat, Quay or general internet), like an ISO re
       and Quay mirror registry 2.0.13 (`CreateMirrorHosts`), `FipsMode`, one RHEL 9 `RhelAmiId`; RHUI only from the
       registry's own subnet; S3 gateway endpoint limited to same-account buckets; Squid SNI/Host spoofing closed
       (adversarial review). Offline check: `cloudformation/c2s/tests/simulator-offline.sh` (T57).
-- [ ] Live stack create (commercial, then `FipsMode=Enabled`), then TESTING.md step 12 (install into it).
+- [x] 2026-12-14: live stack create + egress tests (S3 + S2) passed in us-east-2 on the fourth run; results in
+      `cloudformation/c2s/tests/TESTING.md` ("Simulator live result").
+- [ ] Live `FipsMode=Enabled` stack (S4), then TESTING.md step 12 (install into it).
 
 ### Compliance (`day2/operators/compliance/`)
 - [ ] Test `stig-scan.sh --mode enforce --keep-sshd` on a disposable cluster.

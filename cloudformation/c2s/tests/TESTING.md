@@ -155,6 +155,18 @@ passed, and offline test code.
 
 Step 10 result, 2026-12-12, commercial `us-east-2`, OCP 4.22.18 (attempt 3; Codex ran it, Claude verified): `install-test.sh --yes --iam` in three groups (`--stop-after dns`, `--from ignition --stop-after bootstrap`, `--from install`), External, NLB security groups on, own VPC stack. Every stage passed (bootstrap 17m28s, install 14m12s); 34 cluster operators Available, none Degraded or Progressing; 3/3 control-plane and 2/2 worker nodes Ready; all three target groups healthy; C6 printed "kept: *.apps" in both zones (the ingress operator manages them). Teardown passed and an independent check found only the sandbox stack, no VPC, EIP, instance, load balancer, volume, zone, bucket or role, and an empty `mirror_base`. Attempt 1 found the `~/.kube` write (T55); attempt 2 found the lost zone IDs on `--from install` and the leftover install-config and SSH key (T56); attempt 3 found the verify stage calling AWS with the placeholder ARN in live runs (fixed: dry runs only).
 
+Simulator live result (S3 + S2), 2026-12-13/14, commercial `us-east-2`, `CreateMirrorHosts=true`, `FipsMode=Disabled`,
+three AZs, RHEL 9.9 hourly RHUI AMI, OCP 4.22.18 tools (Codex ran it, Claude verified cleanup): runs 1-3 failed and each
+found a boot-script bug, fixed with an offline guard: Squid did not trust RHUI's Entitlement CA (`8e99c1e`); phase 2's
+`dnf update` upgraded systemd and dropped a synchronous `systemctl start` (false FAILURE, `7a247aa`); `runuser` from a
+root-only directory (`b28c80c`). Run 4 (`b28c80c`) passed: `CREATE_COMPLETE` in 17 min; bastion tools, registry
+login, Quay containers, file modes and no password in boot logs all pass; from a cluster private subnet only the AWS
+endpoints answer (quay.io, registry.redhat.io, mirror.openshift.com, cdn.redhat.com, RHUI, Google, developers.redhat.com,
+global S3, CloudFront, other TCP ports, UDP DNS and ICMP all blocked; SNI and Host-header spoofs blocked); the registry
+reaches RHUI, not quay.io; teardown left nothing. Skipped: foreign-bucket check (no public us-east-2 bucket found).
+Follow-ups fixed after run 4 (offline-verified, not yet live): Squid logged no SNI because the template redefined the
+built-in `squid` log format (now `simulator`, checked by T58); the registry's AWS CLI was runnable only by root.
+
 ## L2 run book (commercial)
 
 1. L0 and the L1 scenarios pass in the target region.

@@ -61,6 +61,7 @@ fi
 # splice), Host-header spoofing, explicit-proxy port exposure, and fail-closed forwarding.
 for line in 'ssl_bump terminate step3 all' 'host_verify_strict on' 'http_port 127.0.0.1:3128' \
   'tls_outgoing_options cafile=/etc/squid/redhat-entitlement-ca.pem' \
+  'access_log daemon:/var/log/squid/access.log simulator' \
   'iptables -P FORWARD DROP' 'net.ipv4.ip_forward = 0'; do
   rg -q -F -x -- "$line" <(sed 's/^[[:space:]]*//' "$nat_userdata") || \
     fail "NAT user data lacks '$line'"

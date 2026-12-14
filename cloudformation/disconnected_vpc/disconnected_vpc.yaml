@@ -463,7 +463,10 @@ Resources:
             # Verify server certificates against the system CAs plus Red Hat's Entitlement CA (RHUI).
             tls_outgoing_options cafile=/etc/squid/redhat-entitlement-ca.pem
             cache deny all
-            logformat squid %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %ssl::>sni %Sh/%<a %mt
+            # Own format name: Squid ignores a redefinition of its built-in "squid" format, which logged no
+            # SNI (live test 2026-12-14). Columns: ... URL, client SNI, bump action (splice/terminate), server.
+            logformat simulator %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %ssl::>sni %ssl::bump_mode %Sh/%<a %mt
+            access_log daemon:/var/log/squid/access.log simulator
             logfile_rotate 10
             debug_options rotate=10
 
@@ -943,7 +946,8 @@ Resources:
             cli_dir=$(mktemp -d)
             curl -fsSLo "$cli_dir/awscliv2.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
             python3 -m zipfile -e "$cli_dir/awscliv2.zip" "$cli_dir"
-            chmod -R u+x "$cli_dir/aws"
+            # zipfile drops the modes; make the CLI readable and runnable by every user, not only root.
+            chmod -R a+rx "$cli_dir/aws"
             "$cli_dir/aws/install"
             rm -rf "$cli_dir"
           fi
