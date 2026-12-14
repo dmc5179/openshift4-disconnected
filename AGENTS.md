@@ -132,6 +132,7 @@ endpoints OpenShift needs (no Red Hat, Quay or general internet), like an ISO re
 - [x] 2026-12-14: live stack create + egress tests (S3 + S2) passed in us-east-2 on the fourth run; results in
       `cloudformation/c2s/tests/TESTING.md` ("Simulator live result").
 - [x] 2026-12-14: live `FipsMode=Enabled` stack (S4) passed on the second run (RSA key needed; ED25519 is rejected in FIPS).
+- [x] 2026-12-14: S4c, bastion and registry on a FIPS AMI (`MirrorHostsAmiId`, no FIPS reboot), passed.
 - [ ] TESTING.md step 12 (install into the simulator).
 
 ### Compliance (`day2/operators/compliance/`)

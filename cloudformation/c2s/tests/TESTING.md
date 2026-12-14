@@ -175,6 +175,14 @@ flag 1, policy FIPS), `openshift-install` -> `openshift-install-fips`, Quay mirr
 the FIPS host, RHUI `dnf` works from the FIPS registry, `ec2-user` runs the AWS CLI, Squid logs SNI + action, reduced
 S2 egress and spoof checks pass; deletion by exact recorded IDs only, the other cluster in the account untouched.
 
+Simulator S4c (FIPS AMI via `MirrorHostsAmiId`), 2026-12-14, commit `7f54eaa`: NAT on the hourly RHUI AMI, bastion and
+registry on a RHEL 9.9 FIPS pay-as-you-go AMI, `FipsMode=Enabled`, RSA key. Passed (40 checks) in 14.5 min: both hosts
+launched from the FIPS AMI, no FIPS reboot (one boot, no `fips-mode-setup --enable`), kernel FIPS flag 1 and policy FIPS,
+root disks grown to 149/899 GiB from the AMI's 10 GiB, RHUI `dnf` on both, Quay login, `ec2-user` AWS CLI, Squid SNI +
+action logging, reduced S2 egress and spoof checks. CloudTrail confirmed the run deleted only its own probe, its SG and
+(through CloudFormation) the stack's resources; three PVC volumes of the other cluster that disappeared meanwhile were
+deleted by that cluster's EBS CSI driver.
+
 ## L2 run book (commercial)
 
 1. L0 and the L1 scenarios pass in the target region.
