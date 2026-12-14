@@ -31,7 +31,7 @@ Parameters:
 
   KeyName:
     Type: AWS::EC2::KeyPair::KeyName
-    Description: EC2 key pair used for SSH troubleshooting.
+    Description: EC2 key pair for SSH. Use an RSA key with FipsMode=Enabled; RHEL 9 FIPS mode rejects ED25519 keys.
 
   NatInstanceType:
     Type: String
@@ -85,7 +85,7 @@ Parameters:
     Type: String
     Default: Disabled
     AllowedValues: [Enabled, Disabled]
-    Description: Enable RHEL 9 FIPS mode on helper and registry before configuring either host.
+    Description: Enable RHEL 9 FIPS mode on helper and registry before configuring either host. Needs an RSA KeyName (FIPS rejects ED25519).
 
   AllowedDomains:
     Type: CommaDelimitedList

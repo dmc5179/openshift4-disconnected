@@ -129,6 +129,11 @@ FIPS is active. `fips-mode-setup` is removed in RHEL 10, so this workflow is RHE
 FIPS OpenShift cluster requires running `openshift-install-fips` on the RHEL 9 helper while that host
 is in FIPS mode.
 
+Use an RSA EC2 key pair (`KeyName`) with `FipsMode=Enabled`: OpenSSH on a RHEL 9 FIPS host rejects
+ED25519 keys ("Ed25519 keys are not allowed in FIPS mode"), so an ED25519 key locks you out of the
+helper and registry (live test 2026-12-14). The NAT instance is not in FIPS mode and accepts either.
+CloudFormation cannot check the key type, so the template only says so in the parameter descriptions.
+
 ## Teardown
 
 CloudFormation cannot delete a non-empty S3 bucket. Empty the exported bucket first, then delete the
