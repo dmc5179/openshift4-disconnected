@@ -79,6 +79,17 @@ if [ -z "$cli_line" ] || [ -z "$first_dnf" ] || [ "$cli_line" -ge "$first_dnf" ]
   fail "registry user data must install the AWS CLI (line ${cli_line:-none}) before the first dnf (line ${first_dnf:-none})"
 fi
 
+# Live test 2026-12-13 (run 2): phase 2's dnf update can update systemd and drop a synchronous
+# `systemctl start`'s D-Bus connection, so the ERR trap sent a false FAILURE. Start phase 2 with
+# --no-block; phase 2 signals CloudFormation itself.
+if rg -n 'systemctl start configure-' "$template" | rg -v -- '--no-block' >&2; then
+  fail "phase-2 services must be started with systemctl start --no-block"
+fi
+for unit in configure-helper configure-registry; do
+  rg -q "systemctl start --no-block $unit.service" "$template" \
+    || fail "$unit.service is not started with --no-block"
+done
+
 for required in \
   ec2.amazonaws.com events.amazonaws.com iam.amazonaws.com route53.amazonaws.com \
   sts.amazonaws.com tagging.us-east-1.amazonaws.com \

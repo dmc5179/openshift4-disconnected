@@ -809,6 +809,7 @@ Resources:
           [Service]
           Type=oneshot
           ExecStart=/usr/local/sbin/configure-helper.sh
+          TimeoutStartSec=infinity
 
           [Install]
           WantedBy=multi-user.target
@@ -820,7 +821,10 @@ Resources:
             fips-mode-setup --enable
             reboot
           else
-            systemctl start configure-helper.service
+            # --no-block: phase 2 runs dnf update, which can update systemd and drop this
+            # command's D-Bus connection; the ERR trap would then send a false FAILURE (live test
+            # 2026-12-13). Phase 2 signals CloudFormation itself.
+            systemctl start --no-block configure-helper.service
           fi
 
   RegistryRole:
@@ -1040,6 +1044,7 @@ Resources:
           [Service]
           Type=oneshot
           ExecStart=/usr/local/sbin/configure-registry.sh
+          TimeoutStartSec=infinity
 
           [Install]
           WantedBy=multi-user.target
@@ -1051,7 +1056,10 @@ Resources:
             fips-mode-setup --enable
             reboot
           else
-            systemctl start configure-registry.service
+            # --no-block: phase 2 runs dnf update, which can update systemd and drop this
+            # command's D-Bus connection; the ERR trap would then send a false FAILURE (live test
+            # 2026-12-13). Phase 2 signals CloudFormation itself.
+            systemctl start --no-block configure-registry.service
           fi
 
 Outputs:
