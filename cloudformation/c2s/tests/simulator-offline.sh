@@ -57,6 +57,17 @@ if rg -n "^[[:space:]]*\\.(s3\\.)?amazonaws\\.com[[:space:]]*$" "$cluster_allow"
   fail "cluster allow-list contains a bare AWS or global S3 suffix"
 fi
 
+# Egress hardening from the 2026-12-13 adversarial review: SNI spoofing (step-3 fall-through to
+# splice), Host-header spoofing, explicit-proxy port exposure, and fail-closed forwarding.
+for line in 'ssl_bump terminate step3 all' 'host_verify_strict on' 'http_port 127.0.0.1:3128' \
+  'iptables -P FORWARD DROP' 'net.ipv4.ip_forward = 0'; do
+  rg -q -F -x -- "$line" <(sed 's/^[[:space:]]*//' "$nat_userdata") || \
+    fail "NAT user data lacks '$line'"
+done
+if rg -n '^[[:space:]]*http_port[[:space:]]+3128' "$nat_userdata"; then
+  fail "explicit-proxy port 3128 listens on all interfaces"
+fi
+
 for required in \
   ec2.amazonaws.com events.amazonaws.com iam.amazonaws.com route53.amazonaws.com \
   sts.amazonaws.com tagging.us-east-1.amazonaws.com \

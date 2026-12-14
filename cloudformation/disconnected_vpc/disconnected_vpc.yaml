@@ -441,12 +441,16 @@ Resources:
 
             cat > /etc/squid/squid.conf <<'SQUID'
             visible_hostname squid
+            # Intercepted HTTP whose Host header does not match the destination IP gets a 409 instead of
+            # being forwarded to the original destination (Host-header spoofing to arbitrary IPs).
+            host_verify_strict on
             cache deny all
             logformat squid %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %ssl::>sni %Sh/%<a %mt
             logfile_rotate 10
             debug_options rotate=10
 
-            http_port 3128
+            # Explicit-proxy port: localhost only (the security group is not the only guard).
+            http_port 127.0.0.1:3128
             http_port 3129 intercept
             https_port 3130 cert=/etc/squid/ssl/squid.pem ssl-bump intercept
             acl SSL_port port 443
@@ -470,6 +474,9 @@ Resources:
             ssl_bump peek step2 allowed_https_sites
             ssl_bump splice step3 allowed_https_sites
             ssl_bump terminate step2 all
+            # At step 3 ssl::server_name is the server certificate's names. Without this rule a spoofed SNI
+            # to an arbitrary IP falls through to the default action (splice) and gets a TLS tunnel.
+            ssl_bump terminate step3 all
             http_access deny all
             SQUID
 
@@ -488,6 +495,8 @@ Resources:
               iptables -t nat -C PREROUTING -p tcp $rule 2>/dev/null || \
                 iptables -t nat -A PREROUTING -p tcp $rule
             done
+            # Nothing is routed through this host: if net.ipv4.ip_forward is ever turned on, fail closed.
+            iptables -P FORWARD DROP
             REDIRECT
             chmod 755 /usr/local/sbin/squid-redirect.sh
             cat > /etc/systemd/system/squid-redirect.service <<'UNIT'

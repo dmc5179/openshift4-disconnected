@@ -7,6 +7,21 @@ the OpenShift 4.22 non-wildcard firewall list. They cannot reach Red Hat, Quay,
 are redirected to Squid, where host/SNI allow-lists are enforced without TLS interception; IP
 forwarding remains disabled, so every other protocol and port sent to the default route is dropped.
 
+Egress hardening, from an adversarial review of the Squid rules (2026-12-13):
+- `ssl_bump terminate step3 all`: at step 3 Squid matches the server certificate's names. Without it,
+  a client that sends an allowed SNI to an arbitrary IP falls through to Squid's default action
+  (splice) and gets a TLS tunnel.
+- `host_verify_strict on`: intercepted HTTP whose `Host` header does not match the destination IP
+  gets a 409 instead of being forwarded to the original destination.
+- The explicit-proxy port 3128 listens on localhost only, and `iptables -P FORWARD DROP` keeps the NAT
+  host closed if someone turns on IP forwarding while debugging.
+- Not closed: DNS. The VPC resolver answers for any public name, so DNS tunnelling is a low-bandwidth
+  channel. Name lookups alone give no reachability. Close it with Route 53 Resolver DNS Firewall only if
+  a test needs that.
+- The VPC has no IPv6. If IPv6 is ever added, none of these controls apply to it.
+- To spot spoofing attempts, compare the SNI and server-address columns in
+  `/var/log/squid/access.log` on the NAT host (`%ssl::>sni` and `%<a` in the log format).
+
 By default the stack also creates a public helper/bastion and an OpenShift Mirror Registry (OMR)
 host in a dedicated private mirror subnet. Only that subnet receives Squid access to RHEL RHUI and
 the AWS CLI download host. The public helper downloads mirror-registry 2.0.13 from
