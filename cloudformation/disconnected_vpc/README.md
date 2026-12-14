@@ -52,6 +52,15 @@ covered by `.s3.<region>.amazonaws.com`). Check a changed template or list offli
 `cloudformation/c2s/tests/simulator-squid-container.sh` (podman; runs the Squid part of the NAT
 user data in a UBI 9 container for both `CreateMirrorHosts` values).
 
+RHUI uses certificates from Red Hat's private Entitlement CA. Squid peeks at each server
+certificate before it splices, so the NAT copies that CA (`/etc/rhsm/ca/redhat-uep.pem`, or the RHUI
+client chain) to `/etc/squid/redhat-entitlement-ca.pem` and sets `tls_outgoing_options cafile=` to it.
+Without it, the registry's `dnf` gets Squid's error page and fails with "self-signed certificate in
+chain" (first live test, 2026-12-13). The trust applies to Squid only, not to the NAT host.
+`simulator-squid-container.sh` also runs an intercept test: iptables redirects the container's own
+traffic to Squid, and it checks AWS endpoints, RHUI (mirror source only), quay.io, Google, an SNI
+spoof and a Host-header spoof from a mirror-subnet source and a cluster-subnet source.
+
 The VPC intentionally has no `Name`, `kubernetes.io/cluster/*`, or `openshift.io/cluster` tags, as
 required for an OpenShift 4.22 custom VPC. Each subnet starts with at most the role and Name tags,
 leaving free tag capacity for cluster ownership tags.

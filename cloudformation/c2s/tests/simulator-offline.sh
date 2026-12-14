@@ -60,12 +60,23 @@ fi
 # Egress hardening from the 2026-12-13 adversarial review: SNI spoofing (step-3 fall-through to
 # splice), Host-header spoofing, explicit-proxy port exposure, and fail-closed forwarding.
 for line in 'ssl_bump terminate step3 all' 'host_verify_strict on' 'http_port 127.0.0.1:3128' \
+  'tls_outgoing_options cafile=/etc/squid/redhat-entitlement-ca.pem' \
   'iptables -P FORWARD DROP' 'net.ipv4.ip_forward = 0'; do
   rg -q -F -x -- "$line" <(sed 's/^[[:space:]]*//' "$nat_userdata") || \
     fail "NAT user data lacks '$line'"
 done
 if rg -n '^[[:space:]]*http_port[[:space:]]+3128' "$nat_userdata"; then
   fail "explicit-proxy port 3128 listens on all interfaces"
+fi
+
+# Live test 2026-12-13: the registry's dnf failed before the AWS CLI existed, so it could not signal
+# CloudFormation. The first-boot script must install the CLI before any dnf or FIPS command.
+registry_userdata=$tmpdir/RegistryInstance.raw
+yq -r '.Resources.RegistryInstance.Properties.UserData."Fn::Base64"' "$template" > "$registry_userdata"
+cli_line=$(rg -n -m1 'aws/install' "$registry_userdata" | cut -d: -f1 || true)
+first_dnf=$(rg -n -m1 '^[[:space:]]*dnf ' "$registry_userdata" | cut -d: -f1 || true)
+if [ -z "$cli_line" ] || [ -z "$first_dnf" ] || [ "$cli_line" -ge "$first_dnf" ]; then
+  fail "registry user data must install the AWS CLI (line ${cli_line:-none}) before the first dnf (line ${first_dnf:-none})"
 fi
 
 for required in \
@@ -160,14 +171,29 @@ mapfile -t userdata_resources < <(
 for resource in "${userdata_resources[@]}"; do
   script=$tmpdir/$resource.sh
   sub_path=".Resources.$resource.Properties.UserData.\"Fn::Base64\".\"Fn::Sub\""
-  if [ "$(yq -r "$sub_path | type" "$template")" = "!!seq" ]; then
+  b64_path=".Resources.$resource.Properties.UserData.\"Fn::Base64\""
+  if [ "$(yq -r "$b64_path | type" "$template")" = "!Sub" ]; then
+    # Short form: Fn::Base64: !Sub | ... (a tagged scalar, no Fn::Sub key).
+    yq -r "$b64_path" "$template" > "$script.raw"
+  elif [ "$(yq -r "$sub_path | type" "$template")" = "!!seq" ]; then
     yq -r "$sub_path | .[0]" "$template" > "$script.raw"
   else
     yq -r "$sub_path" "$template" > "$script.raw"
   fi
+  if [ "$(head -c 2 "$script.raw")" != '#!' ] || [ "$(wc -l < "$script.raw")" -lt 5 ]; then
+    fail "$resource UserData could not be extracted for the syntax check"
+    continue
+  fi
   sed -E 's/\$\{!?[^}]+\}/CFN_VALUE/g' "$script.raw" > "$script"
   if ! bash -n "$script"; then
     fail "$resource UserData is not valid Bash after CloudFormation substitution"
+  fi
+  # bash -n does not parse heredoc bodies; check the embedded phase-2 script separately.
+  if rg -q "<<'PHASE2'" "$script"; then
+    sed -n "/<<'PHASE2'/,/^PHASE2\$/{/<<'PHASE2'/d;/^PHASE2\$/d;p}" "$script" > "$script.phase2"
+    if [ "$(wc -l < "$script.phase2")" -lt 5 ] || ! bash -n "$script.phase2"; then
+      fail "$resource phase-2 script is missing or not valid Bash"
+    fi
   fi
 done
 

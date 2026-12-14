@@ -374,6 +374,18 @@ Resources:
             dnf install -y squid iptables-nft openssl
             systemctl disable --now firewalld || true
 
+            # RHUI servers use certificates from Red Hat's private Entitlement CA. Squid peeks at the
+            # server certificate before it splices, so it must trust that CA or it answers the registry's
+            # dnf with an error page signed by its own key ("self-signed certificate in chain"; live test
+            # 2026-12-13). Trust it in Squid only (tls_outgoing_options below), not system-wide.
+            for ca in /etc/rhsm/ca/redhat-uep.pem /etc/pki/rhui/cdn.redhat.com-chain.crt; do
+              if [ -s "$ca" ]; then
+                install -m 644 "$ca" /etc/squid/redhat-entitlement-ca.pem
+                break
+              fi
+            done
+            [ -s /etc/squid/redhat-entitlement-ca.pem ]
+
             # REDIRECT makes only intercepted TCP 80/443 local to Squid. Keep forwarding off so
             # every other protocol and port sent to this route target is dropped.
             cat > /etc/sysctl.d/99-disconnected-simulator.conf <<'SYSCTL'
@@ -448,6 +460,8 @@ Resources:
             # Intercepted HTTP whose Host header does not match the destination IP gets a 409 instead of
             # being forwarded to the original destination (Host-header spoofing to arbitrary IPs).
             host_verify_strict on
+            # Verify server certificates against the system CAs plus Red Hat's Entitlement CA (RHUI).
+            tls_outgoing_options cafile=/etc/squid/redhat-entitlement-ca.pem
             cache deny all
             logformat squid %ts.%03tu %6tr %>a %Ss/%03>Hs %<st %rm %ru %ssl::>sni %Sh/%<a %mt
             logfile_rotate 10
@@ -917,6 +931,19 @@ Resources:
           trap signal_failure ERR
           exec > >(tee /var/log/user-data.log | logger -t user-data -s 2>/dev/console) 2>&1
 
+          # Install the AWS CLI before anything else that can fail (dnf, FIPS), so signal_failure can
+          # always report to CloudFormation. The NAT allow-list for this subnet includes
+          # awscli.amazonaws.com; python3 (always present for cloud-init) unpacks it, so unzip is
+          # not needed yet.
+          if [ ! -x /usr/local/bin/aws ]; then
+            cli_dir=$(mktemp -d)
+            curl -fsSLo "$cli_dir/awscliv2.zip" https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
+            python3 -m zipfile -e "$cli_dir/awscliv2.zip" "$cli_dir"
+            chmod -R u+x "$cli_dir/aws"
+            "$cli_dir/aws/install"
+            rm -rf "$cli_dir"
+          fi
+
           # RHEL 9 only: fips-mode-setup is removed in RHEL 10. Configure FIPS and reboot before
           # mirror-registry is installed, then let this guarded oneshot run the common phase 2.
           cat > /usr/local/sbin/configure-registry.sh <<'PHASE2'
@@ -950,11 +977,9 @@ Resources:
           workdir=$(mktemp -d)
           cd "$workdir"
 
-          # The NAT allow-list includes only awscli.amazonaws.com (not a broad AWS wildcard), so
-          # bootstrap the CLI directly and then use bucket-scoped IAM for every S3 transfer.
-          curl -fLo awscliv2.zip https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip
-          unzip -q awscliv2.zip
-          ./aws/install
+          # The AWS CLI was installed by the first-boot script (before dnf); every S3 transfer below
+          # uses bucket-scoped IAM.
+          [ -x /usr/local/bin/aws ]
 
           for artifact in \
             "openshift-client-linux-amd64-rhel9-$OCP_VERSION.tar.gz" \
