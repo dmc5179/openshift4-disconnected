@@ -1014,16 +1014,21 @@ Resources:
             2>&1 | awk '{gsub(ENVIRON["REGISTRY_PASSWORD"], "[REDACTED]"); print; fflush()}' \
             >> /var/log/mirror-registry-install.log
 
+          # Trust the registry's CA before logging in to it.
+          cp /opt/quay-root/quay-rootCA/rootCA.pem /etc/pki/ca-trust/source/anchors/quay.pem
+          update-ca-trust
+
+          # Log in as root and write ec2-user's auth file. Switching to ec2-user in this root-only mktemp
+          # directory failed with "cannot chdir: Permission denied" (live test 2026-12-13, run 3),
+          # and rootless podman at boot adds nothing here.
           install -d -m 700 -o ec2-user -g ec2-user /home/ec2-user/.docker
-          printf '%s' "$REGISTRY_PASSWORD" | runuser -u ec2-user -- podman login \
+          printf '%s' "$REGISTRY_PASSWORD" | podman login \
             --compat-auth-file /home/ec2-user/.docker/auth.json --username init \
             --password-stdin "$(hostname -f):8443"
           chmod 600 /home/ec2-user/.docker/auth.json
           chown ec2-user:ec2-user /home/ec2-user/.docker/auth.json
           unset REGISTRY_PASSWORD
 
-          cp /opt/quay-root/quay-rootCA/rootCA.pem /etc/pki/ca-trust/source/anchors/quay.pem
-          update-ca-trust
           /usr/local/bin/aws s3 cp --quiet /opt/quay-root/quay-rootCA/rootCA.pem \
             "s3://$BUCKET/registry-ca.pem"
 

@@ -79,6 +79,17 @@ if [ -z "$cli_line" ] || [ -z "$first_dnf" ] || [ "$cli_line" -ge "$first_dnf" ]
   fail "registry user data must install the AWS CLI (line ${cli_line:-none}) before the first dnf (line ${first_dnf:-none})"
 fi
 
+# Live test 2026-12-13 (run 3): runuser from phase 2's root-only work directory failed. The registry
+# logs in as root (writing ec2-user's auth file) after trusting its own CA.
+if rg -n 'runuser' "$registry_userdata" >&2; then
+  fail "registry user data must not use runuser (log in as root with --compat-auth-file)"
+fi
+ca_line=$(rg -n -m1 'anchors/quay.pem' "$registry_userdata" | cut -d: -f1 || true)
+login_line=$(rg -n -m1 'podman login' "$registry_userdata" | cut -d: -f1 || true)
+if [ -z "$ca_line" ] || [ -z "$login_line" ] || [ "$ca_line" -ge "$login_line" ]; then
+  fail "registry must trust its CA (line ${ca_line:-none}) before podman login (line ${login_line:-none})"
+fi
+
 # Live test 2026-12-13 (run 2): phase 2's dnf update can update systemd and drop a synchronous
 # `systemctl start`'s D-Bus connection, so the ERR trap sent a false FAILURE. Start phase 2 with
 # --no-block; phase 2 signals CloudFormation itself.
