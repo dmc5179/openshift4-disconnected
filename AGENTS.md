@@ -119,6 +119,18 @@ Conventions for these templates (they target C2S, SC2S and other AWS ISO partiti
       01/02 no longer drives anything; commented IAM roles in 03/04 (now in `iam_roles.yaml`);
       no default AMI or `IgnitionLocation` yet in 04.
 
+### Disconnected VPC simulator (`cloudformation/disconnected_vpc/`)
+
+Test environment, not an OpenShift template: a VPC where a cluster in the private subnets reaches only the AWS API
+endpoints OpenShift needs (no Red Hat, Quay or general internet), like an ISO region. Details: its `README.md`.
+
+- [x] 2026-12-13: one template (`disconnected_vpc_plus.yaml` merged and removed); long-lived shared stack (one NAT
+      instance, one private route table, exported outputs for `install-test.sh` `cf_existing_vpc`); optional bastion
+      and Quay mirror registry 2.0.13 (`CreateMirrorHosts`), `FipsMode`, one RHEL 9 `RhelAmiId`; RHUI only from the
+      registry's own subnet; S3 gateway endpoint limited to same-account buckets; Squid SNI/Host spoofing closed
+      (adversarial review). Offline check: `cloudformation/c2s/tests/simulator-offline.sh` (T57).
+- [ ] Live stack create (commercial, then `FipsMode=Enabled`), then TESTING.md step 12 (install into it).
+
 ### Compliance (`day2/operators/compliance/`)
 - [ ] Test `stig-scan.sh --mode enforce --keep-sshd` on a disposable cluster.
       Only report mode and dry runs are tested so far (OCP 4.22.18, operator v1.10.0).
