@@ -46,6 +46,11 @@ simulation; leave them empty unless the test requires them. The built-in list in
 the global `.s3.amazonaws.com` wildcard because it also reaches Quay's S3 blob bucket, and omits
 `.cloudfront.net`. Add either suffix with `AllowedDomains` only when explicitly needed. CloudFront
 should be added only for AWS STS mode with a private OIDC bucket.
+Squid 5.5 will not start if a list holds both `x` and `.x`, so an `AllowedDomains` entry must not
+repeat a name that a leading-dot entry already covers (for example `s3.<region>.amazonaws.com`,
+covered by `.s3.<region>.amazonaws.com`). Check a changed template or list offline with
+`cloudformation/c2s/tests/simulator-squid-container.sh` (podman; runs the Squid part of the NAT
+user data in a UBI 9 container for both `CreateMirrorHosts` values).
 
 The VPC intentionally has no `Name`, `kubernetes.io/cluster/*`, or `openshift.io/cluster` tags, as
 required for an OpenShift 4.22 custom VPC. Each subnet starts with at most the role and Name tags,

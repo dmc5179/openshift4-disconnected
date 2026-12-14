@@ -74,7 +74,7 @@ for required in \
   'sts.${AWS::Region}.amazonaws.com' 'ec2.${AWS::Region}.amazonaws.com' \
   'elasticloadbalancing.${AWS::Region}.amazonaws.com' \
   'servicequotas.${AWS::Region}.amazonaws.com' 'tagging.${AWS::Region}.amazonaws.com' \
-  's3.${AWS::Region}.amazonaws.com' '.s3.${AWS::Region}.amazonaws.com' \
+  '.s3.${AWS::Region}.amazonaws.com' \
   '.s3.dualstack.${AWS::Region}.amazonaws.com' tagging.us-gov-west-1.amazonaws.com \
   route53.us-gov.amazonaws.com; do
   rg -q -F -x "$required" "$cluster_allow" || \
@@ -86,6 +86,33 @@ ce_count=$(rg -F -c '.ce.redhat.com' "$template" || true)
 sed -n "/cat > \/etc\/squid\/mirror-whitelist.txt/,/chmod 640/p" "$nat_userdata" | \
   rg -q -x '\.ce\.redhat\.com' || \
   fail ".ce.redhat.com is not scoped to MirrorWhitelist"
+
+# Squid 5.5 exits with FATAL when a dstdomain list holds both x and .x (found by the
+# S0 container test, 2026-12-13). Build the lists the way the NAT user data does, for regions where
+# global and regional names coincide, and check for overlaps.
+list_build=$tmpdir/build-lists.sh
+sed -n "/cat > \/etc\/squid\/whitelist.txt <<'ALLOW'/,/sort -u -o \/etc\/squid\/mirror-whitelist.txt/p" \
+  "$nat_userdata" > "$list_build"
+[ -s "$list_build" ] || fail "could not extract the allow-list build from the NAT user data"
+for region in us-east-1 us-east-2 us-gov-west-1 us-gov-east-1; do
+  for mirror in true false; do
+    out=$tmpdir/lists-$region-$mirror
+    mkdir -p "$out"
+    sed -e "s#/etc/squid/#$out/#g" -e "s/\${AWS::Region}/$region/g" -e 's/\${AllowedDomainsCsv}//' \
+      -e 's/\${ClusterBaseDomain}//' -e "s/\${MirrorHostsEnabled}/$mirror/" "$list_build" | bash || \
+      fail "allow-list build failed for $region mirror=$mirror"
+    for list in whitelist.txt mirror-whitelist.txt; do
+      overlap=$(awk 'NF { n[NR] = $1 } END {
+          for (i in n) for (j in n) if (i != j) {
+            a = n[i]; b = n[j]
+            if (a == b) { print a " twice"; continue }
+            if (substr(a, 1, 1) == "." && (b == substr(a, 2) || (length(b) > length(a) && substr(b, length(b) - length(a) + 1) == a)))
+              print b " is covered by " a
+          } }' "$out/$list" | sort -u)
+      [ -z "$overlap" ] || fail "$list for $region mirror=$mirror overlaps (x with .x is a Squid FATAL; duplicates should be deduped): $overlap"
+    done
+  done
+done
 
 for parameter in CreateMirrorHosts FipsMode RhelAmiId ClusterBaseDomain AllowedDomains; do
   value=$(yq -r ".Parameters.$parameter.Type // \"\"" "$template")

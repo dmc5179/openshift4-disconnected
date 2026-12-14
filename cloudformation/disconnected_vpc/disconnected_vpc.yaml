@@ -404,7 +404,6 @@ Resources:
             elasticloadbalancing.${AWS::Region}.amazonaws.com
             servicequotas.${AWS::Region}.amazonaws.com
             tagging.${AWS::Region}.amazonaws.com
-            s3.${AWS::Region}.amazonaws.com
             .s3.${AWS::Region}.amazonaws.com
             .s3.dualstack.${AWS::Region}.amazonaws.com
             ALLOW
@@ -436,6 +435,11 @@ Resources:
             secretsmanager.${AWS::Region}.amazonaws.com
             MIRROR_ALLOW
             fi
+            # Squid 5.5 refuses to start (FATAL) if one dstdomain list holds both x and .x; an exact
+            # duplicate only warns. Region and global entries repeat in us-east-1 and us-gov-west-1: dedupe.
+            # AllowedDomains must not add a name already covered by a leading-dot entry.
+            sort -u -o /etc/squid/whitelist.txt /etc/squid/whitelist.txt
+            sort -u -o /etc/squid/mirror-whitelist.txt /etc/squid/mirror-whitelist.txt
             chmod 640 /etc/squid/whitelist.txt /etc/squid/mirror-whitelist.txt
             chown root:squid /etc/squid/whitelist.txt /etc/squid/mirror-whitelist.txt
 
