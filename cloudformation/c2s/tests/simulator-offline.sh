@@ -102,6 +102,21 @@ for unit in configure-helper configure-registry; do
     || fail "$unit.service is not started with --no-block"
 done
 
+# MirrorHostsAmiId (2026-12-14): helper and registry may use their own AMI; the NAT always uses RhelAmiId.
+[ "$(yq '.Resources.NatInstance.Properties.ImageId' "$template")" = RhelAmiId ] \
+  || fail "NatInstance must use RhelAmiId"
+for host in HelperInstance RegistryInstance; do
+  got=$(yq ".Resources.$host.Properties.ImageId | (tag + \" \" + (map(.) | join(\" \")))" "$template" 2>/dev/null || true)
+  [ "$got" = '!If HasMirrorHostsAmi MirrorHostsAmiId RhelAmiId' ] \
+    || fail "$host ImageId must be !If [HasMirrorHostsAmi, !Ref MirrorHostsAmiId, !Ref RhelAmiId] (got: $got)"
+done
+# A FIPS AMI skips the enable step and reboot; phase 2 checks the kernel flag, not fips-mode-setup.
+[ "$(rg -c "if \[ '\\\$\{FipsMode\}' = Enabled \] && \[ \"\\\$\(cat /proc/sys/crypto/fips_enabled\)\" != 1 \]" "$template")" = 2 ] \
+  || fail "helper and registry must skip fips-mode-setup --enable on a host already in FIPS mode"
+if rg -n 'fips-mode-setup --check' "$template" >&2; then
+  fail "phase 2 must check /proc/sys/crypto/fips_enabled (a FIPS AMI may lack fips-mode-setup)"
+fi
+
 for required in \
   ec2.amazonaws.com events.amazonaws.com iam.amazonaws.com route53.amazonaws.com \
   sts.amazonaws.com tagging.us-east-1.amazonaws.com \

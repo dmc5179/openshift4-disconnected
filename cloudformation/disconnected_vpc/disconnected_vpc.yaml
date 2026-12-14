@@ -27,7 +27,13 @@ Parameters:
 
   RhelAmiId:
     Type: AWS::EC2::Image::Id
-    Description: Required RHUI-enabled RHEL 9 x86_64 AMI ID for all three host types.
+    Description: Required RHUI-enabled RHEL 9 x86_64 AMI ID for the NAT instance, and for the helper and registry unless MirrorHostsAmiId is set.
+
+  MirrorHostsAmiId:
+    Type: String
+    Default: ""
+    AllowedPattern: "^(ami-[0-9a-f]{8,17})?$"
+    Description: Optional RHEL 9 x86_64 AMI for the helper and registry (for example one already in FIPS mode). It must get packages from RHUI. Empty uses RhelAmiId.
 
   KeyName:
     Type: AWS::EC2::KeyPair::KeyName
@@ -130,6 +136,7 @@ Metadata:
       - MirrorRegistryUrl
       - PullSecretJson
       - FipsMode
+      - MirrorHostsAmiId
     - Label:
         default: Squid allow-list
       Parameters:
@@ -141,6 +148,7 @@ Conditions:
   DoAz2: !Or [!Equals [!Ref AvailabilityZoneCount, 2], !Condition DoAz3]
   WithMirrorHosts: !Equals [!Ref CreateMirrorHosts, "true"]
   HasPullSecret: !Not [!Equals [!Ref PullSecretJson, ""]]
+  HasMirrorHostsAmi: !Not [!Equals [!Ref MirrorHostsAmiId, ""]]
 
 Resources:
   VPC:
@@ -674,7 +682,7 @@ Resources:
         Count: 1
         Timeout: PT90M
     Properties:
-      ImageId: !Ref RhelAmiId
+      ImageId: !If [HasMirrorHostsAmi, !Ref MirrorHostsAmiId, !Ref RhelAmiId]
       IamInstanceProfile: !Ref HelperInstanceProfile
       InstanceType: !Ref HelperInstanceType
       KeyName: !Ref KeyName
@@ -738,7 +746,10 @@ Resources:
           trap signal_failure ERR
 
           if [ "$FIPS_MODE" = Enabled ]; then
-            fips-mode-setup --check | grep -q 'FIPS mode is enabled'
+            [ "$(cat /proc/sys/crypto/fips_enabled)" = 1 ] || { echo 'FipsMode=Enabled but the kernel is not in FIPS mode' >&2; false; }
+          elif [ "$(cat /proc/sys/crypto/fips_enabled)" = 1 ]; then
+            echo 'This host is in FIPS mode (FIPS AMI); set FipsMode=Enabled.' >&2
+            false
           fi
           [ -n "$OCP_VERSION" ] || { echo 'OpenShiftVersion must be set when CreateMirrorHosts=true' >&2; false; }
 
@@ -819,7 +830,8 @@ Resources:
           UNIT
           systemctl daemon-reload
           systemctl enable configure-helper.service
-          if [ '${FipsMode}' = Enabled ]; then
+          # An AMI that is already in FIPS mode needs no enable step or reboot.
+          if [ '${FipsMode}' = Enabled ] && [ "$(cat /proc/sys/crypto/fips_enabled)" != 1 ]; then
             dnf install -y crypto-policies-scripts
             fips-mode-setup --enable
             reboot
@@ -899,7 +911,7 @@ Resources:
         Count: 1
         Timeout: PT90M
     Properties:
-      ImageId: !Ref RhelAmiId
+      ImageId: !If [HasMirrorHostsAmi, !Ref MirrorHostsAmiId, !Ref RhelAmiId]
       IamInstanceProfile: !Ref RegistryInstanceProfile
       InstanceType: !Ref RegistryInstanceType
       KeyName: !Ref KeyName
@@ -978,7 +990,10 @@ Resources:
           trap signal_failure ERR
 
           if [ "$FIPS_MODE" = Enabled ]; then
-            fips-mode-setup --check | grep -q 'FIPS mode is enabled'
+            [ "$(cat /proc/sys/crypto/fips_enabled)" = 1 ] || { echo 'FipsMode=Enabled but the kernel is not in FIPS mode' >&2; false; }
+          elif [ "$(cat /proc/sys/crypto/fips_enabled)" = 1 ]; then
+            echo 'This host is in FIPS mode (FIPS AMI); set FipsMode=Enabled.' >&2
+            false
           fi
           dnf update -y --security
           dnf install -y curl podman tar unzip
@@ -1060,7 +1075,8 @@ Resources:
           UNIT
           systemctl daemon-reload
           systemctl enable configure-registry.service
-          if [ '${FipsMode}' = Enabled ]; then
+          # An AMI that is already in FIPS mode needs no enable step or reboot.
+          if [ '${FipsMode}' = Enabled ] && [ "$(cat /proc/sys/crypto/fips_enabled)" != 1 ]; then
             dnf install -y crypto-policies-scripts
             fips-mode-setup --enable
             reboot

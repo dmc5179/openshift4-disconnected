@@ -37,7 +37,10 @@ installed and removed.
 
 ## Parameters and creation
 
-The required `RhelAmiId` must be an RHUI-enabled RHEL 9 x86_64 AMI in the target region. `KeyName`,
+The required `RhelAmiId` must be an RHUI-enabled RHEL 9 x86_64 AMI in the target region. The optional
+`MirrorHostsAmiId` gives the helper and registry a different RHUI-enabled RHEL 9 AMI (for example one
+already in FIPS mode; use `FipsMode=Enabled` with it and the hosts skip the enable step and reboot);
+the NAT always uses `RhelAmiId`. `KeyName`,
 `BastionSshCidr`, and `OpenShiftVersion` have no defaults. `PullSecretJson` defaults empty only so a
 VPC-only stack can be requested; mirror-host configuration fails clearly when it is empty.
 `AllowedDomains` is a comma-separated list appended to the built-in AWS minimum.
