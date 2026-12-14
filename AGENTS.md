@@ -131,7 +131,8 @@ endpoints OpenShift needs (no Red Hat, Quay or general internet), like an ISO re
       (adversarial review). Offline check: `cloudformation/c2s/tests/simulator-offline.sh` (T57).
 - [x] 2026-12-14: live stack create + egress tests (S3 + S2) passed in us-east-2 on the fourth run; results in
       `cloudformation/c2s/tests/TESTING.md` ("Simulator live result").
-- [ ] Live `FipsMode=Enabled` stack (S4), then TESTING.md step 12 (install into it).
+- [x] 2026-12-14: live `FipsMode=Enabled` stack (S4) passed on the second run (RSA key needed; ED25519 is rejected in FIPS).
+- [ ] TESTING.md step 12 (install into the simulator).
 
 ### Compliance (`day2/operators/compliance/`)
 - [ ] Test `stig-scan.sh --mode enforce --keep-sshd` on a disposable cluster.

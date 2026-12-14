@@ -165,7 +165,15 @@ endpoints answer (quay.io, registry.redhat.io, mirror.openshift.com, cdn.redhat.
 global S3, CloudFront, other TCP ports, UDP DNS and ICMP all blocked; SNI and Host-header spoofs blocked); the registry
 reaches RHUI, not quay.io; teardown left nothing. Skipped: foreign-bucket check (no public us-east-2 bucket found).
 Follow-ups fixed after run 4 (offline-verified, not yet live): Squid logged no SNI because the template redefined the
-built-in `squid` log format (now `simulator`, checked by T58); the registry's AWS CLI was runnable only by root.
+built-in `squid` log format (now `simulator`, checked by T58); the registry's AWS CLI was runnable only by root. Both
+verified live in S4.
+
+Simulator S4 (`FipsMode=Enabled`), 2026-12-14, same account/AMI: run 1 (`145a6e4`) created the stack in FIPS mode but
+SSH to the FIPS hosts failed: RHEL 9 FIPS rejects ED25519 keys (`44e9602` documents that an RSA `KeyName` is needed).
+Run 2 (`44e9602`, RSA key) passed all 37 checks in 23 min: FIPS enabled on bastion and registry after the reboot (kernel
+flag 1, policy FIPS), `openshift-install` -> `openshift-install-fips`, Quay mirror registry runs and accepts login on
+the FIPS host, RHUI `dnf` works from the FIPS registry, `ec2-user` runs the AWS CLI, Squid logs SNI + action, reduced
+S2 egress and spoof checks pass; deletion by exact recorded IDs only, the other cluster in the account untouched.
 
 ## L2 run book (commercial)
 
