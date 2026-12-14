@@ -37,6 +37,8 @@ echo "== generate_ignition: install-config, IngressController, ISO-F cloud CA (o
 "$here/generate-ignition-offline.sh" || rc=1
 echo "== generate_ignition: aws-creds stringData + infra-ID rewrite (offline)"
 "$here/ignition-fixes-offline.sh" || rc=1
+echo "== disconnected VPC simulator template and UserData (offline)"
+"$here/simulator-offline.sh" || rc=1
 echo "== generate_ignition never writes ~/.kube"
 if rg -n '^[[:space:]]+(dest|path):[[:space:]].*(\.kube|\{\{[[:space:]]*kubeconfig([[:space:]|}]))' \
   "$repo/playbooks/roles/generate_ignition/tasks" --glob '*.yml' --glob '*.yaml'; then

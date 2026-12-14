@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# Offline structural and embedded-shell checks for the long-lived disconnected VPC simulator.
+# Makes no AWS calls.
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+template=$repo/cloudformation/disconnected_vpc/disconnected_vpc.yaml
+retired=$repo/cloudformation/disconnected_vpc/disconnected_vpc_plus.yaml
+failures=0
+
+fail() {
+  echo "FAIL: $*" >&2
+  failures=$((failures + 1))
+}
+
+echo "== simulator cfn-lint"
+cfn-lint -t "$template" --regions us-east-2 us-gov-west-1 || fail "cfn-lint"
+
+[ ! -e "$retired" ] || fail "retired disconnected_vpc_plus.yaml still exists"
+
+tmpdir=$(mktemp -d)
+trap 'rm -rf "$tmpdir"' EXIT
+
+for forbidden in \
+  docker_registry \
+  registry:2 \
+  169.254.169.254/latest/meta-data \
+  modify-instance-attribute \
+  opentlc \
+  ssm \
+  AmazonSSM \
+  resolve:ssm \
+  cloudfront.net; do
+  if rg -n -F -- "$forbidden" "$template"; then
+    fail "forbidden string '$forbidden'"
+  fi
+done
+
+# A region-qualified or hostname-qualified AWS allow is intentional; a bare suffix is not.
+if rg -n "^[[:space:]]*(-[[:space:]]*)?['\"]?\\.amazonaws\\.com(['\"])?[[:space:]]*$" "$template"; then
+  fail "bare .amazonaws.com allow-list entry"
+fi
+
+nat_userdata=$tmpdir/NatInstance.raw
+yq -r '.Resources.NatInstance.Properties.UserData."Fn::Base64"."Fn::Sub"[0]' \
+  "$template" > "$nat_userdata"
+cluster_allow=$tmpdir/cluster-allow.txt
+sed -n "/cat > \/etc\/squid\/whitelist.txt <<'ALLOW'/,/cat > \/etc\/squid\/mirror-whitelist.txt/p" \
+  "$nat_userdata" > "$cluster_allow"
+for forbidden in redhat quay openshift.com cloudfront; do
+  if rg -ni -F -- "$forbidden" "$cluster_allow"; then
+    fail "cluster allow-list contains '$forbidden'"
+  fi
+done
+if rg -n "^[[:space:]]*\\.(s3\\.)?amazonaws\\.com[[:space:]]*$" "$cluster_allow"; then
+  fail "cluster allow-list contains a bare AWS or global S3 suffix"
+fi
+
+for required in \
+  ec2.amazonaws.com events.amazonaws.com iam.amazonaws.com route53.amazonaws.com \
+  sts.amazonaws.com tagging.us-east-1.amazonaws.com \
+  'sts.${AWS::Region}.amazonaws.com' 'ec2.${AWS::Region}.amazonaws.com' \
+  'elasticloadbalancing.${AWS::Region}.amazonaws.com' \
+  'servicequotas.${AWS::Region}.amazonaws.com' 'tagging.${AWS::Region}.amazonaws.com' \
+  's3.${AWS::Region}.amazonaws.com' '.s3.${AWS::Region}.amazonaws.com' \
+  '.s3.dualstack.${AWS::Region}.amazonaws.com' tagging.us-gov-west-1.amazonaws.com \
+  route53.us-gov.amazonaws.com; do
+  rg -q -F -x "$required" "$cluster_allow" || \
+    fail "cluster allow-list is missing '$required'"
+done
+
+ce_count=$(rg -F -c '.ce.redhat.com' "$template" || true)
+[ "$ce_count" -eq 1 ] || fail ".ce.redhat.com must appear exactly once, in the mirror list"
+sed -n "/cat > \/etc\/squid\/mirror-whitelist.txt/,/chmod 640/p" "$nat_userdata" | \
+  rg -q -x '\.ce\.redhat\.com' || \
+  fail ".ce.redhat.com is not scoped to MirrorWhitelist"
+
+for parameter in CreateMirrorHosts FipsMode RhelAmiId ClusterBaseDomain AllowedDomains; do
+  value=$(yq -r ".Parameters.$parameter.Type // \"\"" "$template")
+  [ -n "$value" ] || fail "missing $parameter parameter"
+done
+
+[ "$(yq -r '.Resources.MirrorSubnet.Type // ""' "$template")" = AWS::EC2::Subnet ] || \
+  fail "missing MirrorSubnet"
+[ "$(yq -r '.Resources.MirrorSubnet.Condition // ""' "$template")" = WithMirrorHosts ] || \
+  fail "MirrorSubnet must use WithMirrorHosts"
+if yq -r '.Outputs.PrivateSubnetIds | tostring' "$template" | rg -q -F MirrorSubnet; then
+  fail "PrivateSubnetIds must not include MirrorSubnet"
+fi
+[ "$(yq -r '.Resources.RegistryInstance.Properties.NetworkInterfaces[0].SubnetId' "$template")" = \
+  MirrorSubnet ] || fail "RegistryInstance must use MirrorSubnet"
+
+[ "$(yq -r '.Resources.S3GatewayEndpoint.Type // ""' "$template")" = AWS::EC2::VPCEndpoint ] || \
+  fail "missing S3 gateway endpoint"
+[ "$(yq -r '.Resources.S3GatewayEndpoint.Properties.VpcEndpointType // ""' "$template")" = \
+  Gateway ] || fail "S3 endpoint must be Gateway type"
+yq -r '.Resources.S3GatewayEndpoint.Properties.PolicyDocument | tostring' "$template" | \
+  rg -q -F 'aws:ResourceAccount' || fail "S3 endpoint policy lacks aws:ResourceAccount"
+[ "$(yq -r '.Resources.VPC.Properties.Tags // "absent"' "$template")" = absent ] || \
+  fail "VPC resource must not have Tags"
+
+expected_mirror_url=https://developers.redhat.com/content-gateway/file/pub/cgw/mirror-registry/2.0.13/mirror-registry-amd64.tar.gz
+[ "$(yq -r '.Parameters.MirrorRegistryUrl.Default // ""' "$template")" = \
+  "$expected_mirror_url" ] || fail "MirrorRegistryUrl default is not the pinned 2.0.13 URL"
+
+private_tables=$(yq -r '[
+  .Resources[] |
+  select(.Type == "AWS::EC2::RouteTable") |
+  .Properties.Tags[]? |
+  select(.Key == "Name") |
+  (.Value | tostring) |
+  select(contains("Private"))
+] | length' "$template")
+[ "$private_tables" -eq 1 ] || fail "expected exactly one Private route table, got $private_tables"
+
+mapfile -t userdata_resources < <(
+  yq -r '.Resources | to_entries[] | select(.value.Properties.UserData != null) | .key' "$template"
+)
+[ "${#userdata_resources[@]}" -gt 0 ] || fail "no UserData scripts found"
+
+for resource in "${userdata_resources[@]}"; do
+  script=$tmpdir/$resource.sh
+  sub_path=".Resources.$resource.Properties.UserData.\"Fn::Base64\".\"Fn::Sub\""
+  if [ "$(yq -r "$sub_path | type" "$template")" = "!!seq" ]; then
+    yq -r "$sub_path | .[0]" "$template" > "$script.raw"
+  else
+    yq -r "$sub_path" "$template" > "$script.raw"
+  fi
+  sed -E 's/\$\{!?[^}]+\}/CFN_VALUE/g' "$script.raw" > "$script"
+  if ! bash -n "$script"; then
+    fail "$resource UserData is not valid Bash after CloudFormation substitution"
+  fi
+done
+
+if [ "$failures" -ne 0 ]; then
+  echo "simulator-offline: $failures failure(s)" >&2
+  exit 1
+fi
+echo "simulator-offline: all checks passed"
