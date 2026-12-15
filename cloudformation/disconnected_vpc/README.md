@@ -124,6 +124,60 @@ Private-subnet S3 traffic bypasses Squid through a gateway endpoint. Its endpoin
 stack artifact bucket and other buckets owned by the same AWS account, which supports ignition and
 the cluster image registry while rejecting buckets in other accounts such as Quay's blob bucket.
 
+## SSH access
+
+Only the helper (`HelperPublicIp`) takes SSH from outside, and only from `BastionSshCidr`. Reach the
+registry and the NAT instance through it (their security groups allow SSH from inside the VPC). The
+user is `ec2-user` on all three hosts.
+
+Pass `-o IdentitiesOnly=yes`. Without it, an SSH agent offers its other keys first and the host
+disconnects with "Too many authentication failures" before it tries the stack's key (live test
+2026-12-14). A `~/.ssh/config` entry makes the jump host work too:
+
+```sshconfig
+Host sim-helper
+  HostName <HelperPublicIp>
+  User ec2-user
+  IdentityFile ~/.ssh/<key>.pem
+  IdentitiesOnly yes
+
+Host sim-registry sim-nat
+  User ec2-user
+  IdentityFile ~/.ssh/<key>.pem
+  IdentitiesOnly yes
+  ProxyJump sim-helper
+
+Host sim-registry
+  HostName <registry private IP or RegistryPrivateDnsName>
+
+Host sim-nat
+  HostName <NAT private IP>
+```
+
+Then `ssh sim-helper`, `ssh sim-registry` and `ssh sim-nat`.
+
+`BastionSshCidr` is a single address range fixed at stack creation, usually the workstation's
+`<ip>/32`. When that address changes (another network, a new DHCP lease, a VPN), SSH to the helper
+times out. Update only that parameter; it changes the helper security group in place and replaces
+nothing:
+
+```console
+stack=disconnected-simulator region=<region>
+ip=$(curl -s https://checkip.amazonaws.com)
+aws cloudformation describe-stacks --stack-name "$stack" --region "$region" \
+  --query 'Stacks[0].Parameters[].ParameterKey' --output json |
+  jq --arg cidr "$ip/32" 'map(if . == "BastionSshCidr"
+    then {ParameterKey: ., ParameterValue: $cidr}
+    else {ParameterKey: ., UsePreviousValue: true} end)' > ssh-cidr-parameters.json
+aws cloudformation update-stack --stack-name "$stack" --region "$region" \
+  --use-previous-template --parameters file://ssh-cidr-parameters.json \
+  --capabilities CAPABILITY_IAM
+aws cloudformation wait stack-update-complete --stack-name "$stack" --region "$region"
+```
+
+`UsePreviousValue` keeps every other parameter, including the `NoEcho` pull secret, without
+writing it to the file.
+
 ## FIPS
 
 `FipsMode=Enabled` applies only to the helper and registry. Each host enables RHEL 9 FIPS mode,
@@ -148,4 +202,13 @@ aws cloudformation delete-stack --stack-name disconnected-simulator --region <re
 ```
 
 Secrets Manager schedules the two secrets for deletion with its normal recovery window; stack
-deletion does not force immediate permanent deletion. A VPC-only stack has no bucket or secrets.
+deletion does not force immediate permanent deletion. One holds the pull secret, so delete both for
+good, using the `PullSecretArn` and `RegistryPasswordSecretArn` outputs read before deleting the
+stack:
+
+```console
+aws secretsmanager delete-secret --secret-id <PullSecretArn> --force-delete-without-recovery
+aws secretsmanager delete-secret --secret-id <RegistryPasswordSecretArn> --force-delete-without-recovery
+```
+
+A VPC-only stack has no bucket or secrets.

@@ -183,6 +183,54 @@ action logging, reduced S2 egress and spoof checks. CloudTrail confirmed the run
 (through CloudFormation) the stack's resources; three PVC volumes of the other cluster that disappeared meanwhile were
 deleted by that cluster's EBS CSI driver.
 
+## Live runs in a shared account
+
+Test accounts are often shared: on 2026-12-14 the us-east-2 account also held another team's OpenShift cluster
+(7 instances, its own VPC, CSI-managed volumes) and the account owner's AMI build instances. Every live run, by a
+person or a delegated worker, follows these rules.
+
+1. **Own credentials.** Run with the test IAM user's key in `secrets/aws.env` (see "Test IAM user" below), not the
+   account owner's key, so CloudTrail shows which calls came from the test.
+2. **Do-not-touch list.** Before starting, list what is not ours: other stacks, VPCs, instances, key pairs,
+   AMIs and snapshots (by ID and by name prefix). Put the list in the run's notes and in any worker brief.
+3. **Before-inventory.** Save stacks, VPCs, instance IDs, security groups, volumes, key pairs, secrets
+   (`--include-planned-deletion`) and buckets to `before-*.json` in the run directory.
+4. **Record what you create.** Append each resource's exact ID or name to `created.txt` as you create it: key
+   pair, stack, extra instances (probes), their security groups, and the bucket and secret ARNs from the stack
+   outputs.
+5. **Delete by exact ID only.** `delete-stack --stack-name <ours>`, `terminate-instances --instance-ids <id from
+   created.txt>`, `delete-security-group --group-id <id>`, `delete-key-pair --key-name <ours>`, `s3 rm
+   s3://<exact bucket> --recursive`, `delete-secret --secret-id <exact ARN> --force-delete-without-recovery`.
+   Never delete by filter, tag, wildcard, name prefix or a loop over `describe-*` output, and never pass an ID that
+   is not in `created.txt` to a delete, terminate or modify call. If unsure, leave it and report it.
+6. **After-inventory.** Compare with step 3: everything from before must still exist, and nothing of ours may
+   remain. Other teams' resources can change during the run (CSI volumes come and go); check who did it before
+   calling it a leftover or a loss.
+7. **CloudTrail check.** Confirm the run's delete calls were only ours:
+
+   ```console
+   me=$(aws sts get-caller-identity --query Arn --output text)
+   for ev in TerminateInstances DeleteSecurityGroup DeleteVolume DeleteVpc DeleteKeyPair; do
+     aws cloudtrail lookup-events --lookup-attributes AttributeKey=EventName,AttributeValue=$ev \
+       --start-time <run start, UTC> --query 'Events[].CloudTrailEvent' --output json |
+       jq -r --arg me "$me" --arg ev "$ev" '.[] | fromjson | select(.userIdentity.arn == $me) |
+         [$ev, .eventTime, .userAgent[0:30], (.requestParameters | tostring)[0:120]] | @tsv'
+   done
+   ```
+
+   Calls with user agent `cloudformation.amazonaws.com` are the stack deleting its own resources. Every other ID
+   must be in `created.txt`.
+8. **Secrets.** Force-delete the stack's secrets (one holds the pull secret), shred local private keys and
+   parameter files, and scan the run directory for keys, `"auths"` and unmasked account IDs before sharing it.
+
+### Test IAM user
+
+`c2s-tests` (tag `Purpose=c2s-template-tests`) has `AdministratorAccess`: the tests create IAM roles and
+instance profiles (`--iam`), VPCs, load balancers, Route 53 zones, S3 buckets and Secrets Manager secrets, so a
+narrower policy would have to be kept in step with every template. Its key is in `secrets/aws.env` (mode 600,
+`declare -x` format). Delete the user, or rotate its key, when testing in that account ends; it is a separate
+user so this can be done without touching the account owner's credentials.
+
 ## L2 run book (commercial)
 
 1. L0 and the L1 scenarios pass in the target region.
