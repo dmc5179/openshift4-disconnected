@@ -2,7 +2,7 @@
 # tasks file for generate_ignition
 
 # ocp_cluster_publish goes into install-config.yaml (publish) and the default IngressController (scope),
-# and must match the CloudFormation stacks' Publish (lower case there; see docs/vars-aws.md).
+# and must match the CloudFormation stacks' Publish (lower case there; see docs/vars-aws.md in openshift-on-aws).
 # On AWS, rhcos_ami_id becomes install-config amiID.
 - name: Check ocp_cluster_publish and, on AWS, rhcos_ami_id
   ansible.builtin.assert:

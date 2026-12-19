@@ -1,5 +1,0 @@
-[
-{% for key, value in item.params.items() %}
-  {"ParameterKey": {{ key | to_json }}, "ParameterValue": {{ value | string | to_json }}}{{ "," if not loop.last else "" }}
-{% endfor %}
-]

@@ -131,11 +131,10 @@ baremetal_provisioner.yaml
 
 ## AWS Specific Instructions
 
- - [Configure AWS Infrastructure Variable File](https://github.com/dmc5179/openshift4-disconnected/blob/master/playbooks/docs/vars-aws.md) (for AWS only)
+ - AWS (UPI with CloudFormation and Ansible, including secret/ISO regions): moved to [openshift-on-aws](https://github.com/dmc5179/openshift-on-aws)
 
  - [Configure AWS Infrastructure Variable File](https://github.com/dmc5179/openshift4-disconnected/blob/master/playbooks/docs/vars-vmware.md) (for VMWare only)
  - aws_ebs_csi.yaml
- - [Provision the cluster on AWS with CloudFormation](https://github.com/dmc5179/openshift4-disconnected/blob/master/cloudformation/c2s/README.md)
 
 ## VMWare Specific Instructions
 

@@ -99,7 +99,7 @@ aws_service_endpoints: []
 # tagging: used by the tag-based hosted zone lookup and by openshift-install destroy.
 aws_service_endpoints_tagging: true
 # sts: only needed with short-term credentials (ccoctl). Set it together with cf_create_sts_endpoint
-# (provision_aws defaults; 01_vpc.yaml CreateStsEndpoint=yes) when using ccoctl.
+# (openshift-on-aws: provision_aws defaults; 01_vpc.yaml CreateStsEndpoint=yes) when using ccoctl.
 aws_service_endpoints_sts: false
 # ISO partitions by region prefix (the AWS SDK's regionRegex), from the SDK partition data. IAM is one
 # global endpoint per partition, hosted in global_region; Route 53 is global with no region in the name.

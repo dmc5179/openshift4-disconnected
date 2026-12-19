@@ -17,7 +17,7 @@ reference material gathered over many OCP releases.
 | `oc-mirror/` | oc-mirror v1/v2 ImageSetConfigs, sample output, catalog rebuild notes |
 | `scripts/` | Standalone helper scripts (`config/`, `mirroring/`, `operators/`, `installer/`, ...) |
 | `playbooks/` | Older Ansible roles (originally OCP 4.3-4.5); several are marked incomplete |
-| `cloudformation/` | AWS VPC and IAM templates for disconnected environments |
+| `cloudformation/` | Older AWS templates and IAM roles (`govcloud/`, `no_api/`, `zero-natgateway/`, ...). The current UPI set moved to [openshift-on-aws](https://github.com/dmc5179/openshift-on-aws) |
 | `ztp/`, `podman/`, `docs/` | GitOps ZTP, container helpers, misc docs |
 
 The top-level `README.md` describes the original Ansible workflow and is out
@@ -79,61 +79,21 @@ Add items as `- [ ] <area>: <task>` with enough context to pick up cold.
 Mark done items `[x]` and delete them once they're more than a release old.
 Code-level TODOs are tracked inline in the code; `grep -rn TODO --exclude-dir=.git .` finds them.
 
-### UPI CloudFormation (`cloudformation/c2s/`)
+### Moved to openshift-on-aws (December 2026)
 
-Reviewed 2026-12-01 against upstream `upi/aws/cloudformation` (release-4.22 and main) and the 4.22
-*Installing on AWS* UPI chapter. Workflow constraint: the infra ID is pinned in the templates and
-rewritten into the manifests, so 01–03 can run days before DNS is ready. Ignition must be used
-within 12 hours (docs), so 01–03 must never take ignition outputs.
+The UPI CloudFormation templates (`cloudformation/c2s/`), their tests, the disconnected VPC simulator
+(`cloudformation/disconnected_vpc/`) and the AWS playbooks (`cloudformation_preflight.yaml`,
+`cloudformation_targets.yaml`, role `provision_aws`, `playbooks/requirements*`) moved with their history
+to <https://github.com/dmc5179/openshift-on-aws>. Do their work there. Open items carried over from the
+sections that were here, not re-checked since 2026-12-01 (track them in openshift-on-aws):
 
-Conventions for these templates (they target C2S, SC2S and other AWS ISO partitions):
-- Never write a partition into a string. ARNs use `!Sub "arn:${AWS::Partition}:..."`, service
-  principals use `!Sub "<service>.${AWS::URLSuffix}"`, and VPC endpoint service names use the
-  `VpcEndpointServicePrefix` parameter. `arn:aws:` and `amazonaws.com` are wrong outside the
-  commercial partition.
-- Infra ID, instance profiles and other per-environment values are parameters; defaults must be
-  generic (no account IDs, bucket names or profile names from a real environment).
-
-- [x] 2026-12-01: defect fixes and new parameters (branch `c2s-cf-updates`): bogus defaults in 05/06,
-      undeclared metadata parameters in 05, embedded CA default in 04, unused target group ARN
-      parameters in 04, `BootstrapInstanceType` (default m5.xlarge; docs minimum is 4 vCPU/16 GB),
-      `PublicSubnet` renamed to `BootstrapSubnet`, SSH CIDR default 10.0.0.0/16, `RootVolumeType`
-      (default gp3), `EgressMode` (nat/none) in 01, interface endpoints for ec2/elasticloadbalancing
-      and optional sts in 01.
-- [x] 2026-12-01 (same branch): worker default m5.2xlarge; instance profiles from parameters
-      (defaults `openshift4-{bootstrap,master,worker}-profile` from `iam_roles.yaml`); optional IMDSv2
-      (`MetadataHttpTokens`, via launch templates); bootstrap `s3:GetObject` limited by
-      `IgnitionBucketName`; commented Lambda/Route 53/external NLB code deleted;
-      `elasticloadbalancing:SetSecurityGroups`; `kubernetes.io/role/internal-elb` on private subnets;
-      unused parameters dropped; EC2 principal `ec2.${AWS::URLSuffix}`; `VpcEndpointServicePrefix`;
-      lower-case `InfrastructureName`; 02 outputs the API NLB DNS name and hosted zone ID.
-- [x] 2026-12-01: `generate_ignition` sed glob now covers `*.yml`
-      (`cluster-infrastructure-02-config.yml` carries the infra name) and fails if the random ID is
-      left anywhere.
-- [ ] Keep `InfrastructureName` in one place (only 02–04 have a default, `abc123`) and tie it to the
-      Ansible `infrastructure_id`.
-- [ ] `generate_ignition` role: delete the control plane machine, control plane machine set and
-      worker machine set manifests that the UPI docs say to remove.
+- [ ] Keep `InfrastructureName` in one place and tie it to the Ansible `infrastructure_id`.
+- [ ] `generate_ignition` role: delete the control plane machine, control plane machine set and worker
+      machine set manifests that the UPI docs say to remove. (The role stays in this repo too, for the
+      oVirt and ESXi playbooks.)
 - [ ] Drop the `kubernetes.io/cluster/openshift4` tag from the IAM roles.
-- [ ] Leftovers to decide: commented Lambda-path parameters and metadata in 04/05; `Publish` in
-      01/02 no longer drives anything; commented IAM roles in 03/04 (now in `iam_roles.yaml`);
-      no default AMI or `IgnitionLocation` yet in 04.
-
-### Disconnected VPC simulator (`cloudformation/disconnected_vpc/`)
-
-Test environment, not an OpenShift template: a VPC where a cluster in the private subnets reaches only the AWS API
-endpoints OpenShift needs (no Red Hat, Quay or general internet), like an ISO region. Details: its `README.md`.
-
-- [x] 2026-12-13: one template (`disconnected_vpc_plus.yaml` merged and removed); long-lived shared stack (one NAT
-      instance, one private route table, exported outputs for `install-test.sh` `cf_existing_vpc`); optional bastion
-      and Quay mirror registry 2.0.13 (`CreateMirrorHosts`), `FipsMode`, one RHEL 9 `RhelAmiId`; RHUI only from the
-      registry's own subnet; S3 gateway endpoint limited to same-account buckets; Squid SNI/Host spoofing closed
-      (adversarial review). Offline check: `cloudformation/c2s/tests/simulator-offline.sh` (T57).
-- [x] 2026-12-14: live stack create + egress tests (S3 + S2) passed in us-east-2 on the fourth run; results in
-      `cloudformation/c2s/tests/TESTING.md` ("Simulator live result").
-- [x] 2026-12-14: live `FipsMode=Enabled` stack (S4) passed on the second run (RSA key needed; ED25519 is rejected in FIPS).
-- [x] 2026-12-14: S4c, bastion and registry on a FIPS AMI (`MirrorHostsAmiId`, no FIPS reboot), passed.
-- [ ] TESTING.md step 12 (install into the simulator).
+- [ ] Leftovers: commented Lambda-path parameters in 04/05, `Publish` in 01/02, commented IAM roles in 03/04.
+- [ ] Simulator: TESTING.md step 12 (install into the simulator).
 
 ### Compliance (`day2/operators/compliance/`)
 - [ ] Test `stig-scan.sh --mode enforce --keep-sshd` on a disposable cluster.

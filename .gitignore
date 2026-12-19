@@ -1,4 +1,3 @@
 *.swp
 *.mine
 secrets/
-cloudformation/c2s/tests/results/

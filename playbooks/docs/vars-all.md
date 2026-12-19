@@ -13,7 +13,7 @@ Copy the file 'playbooks/group_vars/all/infra/all.yml.example' to 'playbooks/gro
 | kubectl                                      | '/usr/local/bin/kubectl'                            | Location of kubectl binary                                                       |
 | filetranspile                                | '/usr/local/bin/filetranspiler'                     | Location of filetranspiler binary                                                |
 | fakeroots                                    | 'fakeroots'                                         | Location of the fakeroots directory for generating igniton configs for each node |
-| rhcos_ver                                    | '4.5.2'                                             | OpenShift RHCOS Version Number (not used on AWS: rhcos_ami_id, see vars-aws.md)  |
+| rhcos_ver                                    | '4.5.2'                                             | OpenShift RHCOS Version Number (not used on AWS: rhcos_ami_id, see vars-aws.md in openshift-on-aws)  |
 | ocp_ver                                      | '4.5.4'                                             | OpenShift Version Number                                                         |
 | arch                                         | 'x86_64'                                            | OpenShift Architecture                                                           |
 | kube_ssl_enabled                             | false                                               | Enable SSL for kubernetes ansible tasks                                          |
@@ -21,7 +21,7 @@ Copy the file 'playbooks/group_vars/all/infra/all.yml.example' to 'playbooks/gro
 | master_count                                 | 3                                                   | Number of master nodes                                                           |
 | worker_count                                 | 3                                                   | Number of worker nodes                                                           |
 | fips_enabled                                 | false                                               | Enable FIPS                                                                      |
-| additional_cas                               | ''                                                  | Combined PEM of extra CAs for install-config additionalTrustBundle (see also region_ca in vars-aws.md) |
+| additional_cas                               | ''                                                  | Combined PEM of extra CAs for install-config additionalTrustBundle (see also region_ca in openshift-on-aws vars-aws.md) |
 | ocp_cluster_publish                          | 'Internal'                                          | Internal or External. Sets install-config publish and the IngressController scope; must match the CloudFormation stacks' Publish (lower case there) |
 | ocp_base_domain                              | 'example.com'                                       | OpenShift base DNS name                                                          |
 | ocp_cluster_name                             | 'caas'                                              | OpenShift cluster name                                                           |
