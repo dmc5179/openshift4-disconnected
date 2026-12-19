@@ -17,7 +17,7 @@ reference material gathered over many OCP releases.
 | `oc-mirror/` | oc-mirror v1/v2 ImageSetConfigs, sample output, catalog rebuild notes |
 | `scripts/` | Standalone helper scripts (`config/`, `mirroring/`, `operators/`, `installer/`, ...) |
 | `playbooks/` | Older Ansible roles (originally OCP 4.3-4.5); several are marked incomplete |
-| `cloudformation/` | Older AWS templates and IAM roles (`govcloud/`, `no_api/`, `zero-natgateway/`, ...). The current UPI set moved to [openshift-on-aws](https://github.com/dmc5179/openshift-on-aws) |
+| `cloudformation/` | Pointers only: all AWS CloudFormation content moved to [openshift-on-aws](https://github.com/dmc5179/openshift-on-aws) |
 | `ztp/`, `podman/`, `docs/` | GitOps ZTP, container helpers, misc docs |
 
 The top-level `README.md` describes the original Ansible workflow and is out
